@@ -146,9 +146,9 @@ jobs:
           set +o pipefail   # `yes |` exits non-zero once sdkmanager stops reading
           yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
           set -o pipefail
-          "$SDKMGR" --install "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10946227"
-          echo "NDK_HOME=$SDK/ndk/26.1.10946227" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_HOME=$SDK/ndk/26.1.10946227" >> "$GITHUB_ENV"
+          "$SDKMGR" --install "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;27.2.12479018" "ndk;26.1.10909125"
+          echo "NDK_HOME=$SDK/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android

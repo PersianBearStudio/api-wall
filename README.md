@@ -6,6 +6,7 @@
 
 ## Table of contents
 
+0. [What it looks like](#what-it-looks-like)
 1. [What is API Wall?](#1-what-is-api-wall)
 2. [What problem does it solve?](#2-what-problem-does-it-solve)
 3. [Why should I use it?](#3-why-should-i-use-it)
@@ -21,6 +22,20 @@
 13. [Troubleshooting](#13-troubleshooting)
 14. [Frequently asked questions](#14-frequently-asked-questions)
 15. [For developers](#15-for-developers)
+
+![The credential list with a selected key](docs/screenshots/02-credentials.png)
+
+---
+
+## What it looks like
+
+| Creating a vault | A key and its details |
+|---|---|
+| ![Create a vault](docs/screenshots/01-create-vault.png) | ![Credential details](docs/screenshots/02-credentials.png) |
+
+| Revealing a key (after re-entering your password) | Persian, right to left |
+|---|---|
+| ![Reveal](docs/screenshots/04-reveal.png) | ![Persian interface](docs/screenshots/03-persian-rtl.png) |
 
 ---
 
