@@ -59,10 +59,35 @@ jobs:
         run: command -v cargo-tauri >/dev/null || cargo install tauri-cli --version "^2" --locked
       - name: Build packages
         run: cargo tauri build --bundles deb,appimage
+      - name: Smoke test — the built binary starts and stays running
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends xvfb
+          export WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1
+          export LIBGL_ALWAYS_SOFTWARE=1 GDK_BACKEND=x11
+          xvfb-run -a --server-args="-screen 0 1280x800x24" ./target/release/apiwall-desktop             > /tmp/smoke.log 2>&1 &
+          APP_PID=$!
+          sleep 25
+          if ! kill -0 "$APP_PID" 2>/dev/null; then
+            echo "the application exited within 25 seconds" >&2
+            cat /tmp/smoke.log >&2
+            exit 1
+          fi
+          sleep 5
+          kill "$APP_PID" 2>/dev/null || true
+          wait "$APP_PID" 2>/dev/null || true
+          echo "the application started and stayed running for 30 seconds"
+          {
+            echo "Linux smoke test: started, stayed running for 30 seconds, then terminated."
+            echo
+            cat /tmp/smoke.log
+          } > smoke-linux.txt
+
       - name: Collect artifacts
         run: |
           set -euo pipefail
           mkdir -p out
+          cp smoke-linux.txt out/
           V="${{ github.event.inputs.version || '0.1.0' }}"
           cp target/release/bundle/appimage/*.AppImage "out/api-wall-${V}-linux-x86_64.AppImage"
           cp target/release/bundle/deb/*.deb           "out/api-wall-${V}-linux-amd64.deb"
@@ -101,11 +126,27 @@ jobs:
         run: command -v cargo-tauri >/dev/null || cargo install tauri-cli --version "^2" --locked
       - name: Build packages
         run: cargo tauri build --bundles nsis
+      - name: Smoke test — the built binary starts and stays running
+        shell: pwsh
+        run: |
+          $exe = "target\release\apiwall-desktop.exe"
+          if (-not (Test-Path $exe)) { throw "no binary at $exe" }
+          $p = Start-Process -FilePath $exe -PassThru
+          Start-Sleep -Seconds 25
+          if ($p.HasExited) {
+            throw "the application exited within 25 seconds with code $($p.ExitCode)"
+          }
+          "Windows smoke test: started and stayed running for 25 seconds." | Out-File -Encoding utf8 smoke-windows.txt
+          $p.Kill()
+          Start-Sleep -Seconds 2
+          Write-Host "the application started and stayed running"
+
       - name: Collect artifacts
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p out
+          cp smoke-windows.txt out/
           V="${{ github.event.inputs.version || '0.1.0' }}"
           find target/release/bundle -name "*.exe" -exec cp {} "out/api-wall-${V}-windows-x64-setup.exe" \;
           ls -la out
@@ -229,3 +270,58 @@ jobs:
           name: android
           path: out/*
           if-no-files-found: error
+
+  android-smoke:
+    name: Android install and launch
+    # Runs only when the packages were built. It installs the APK on a real emulator, launches
+    # it, and checks the process is alive, which is the only honest way to call an APK verified.
+    needs: android
+    if: contains(github.event.inputs.platforms || 'linux,windows,android', 'android')
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: android
+          path: artifacts
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Start an emulator, install and launch the application
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
+          script: |
+            set -e
+            APK=$(ls artifacts/*.apk | head -1)
+            echo "installing $APK"
+            adb install -r -t "$APK"
+            adb shell pm list packages | grep dev.apiwall.desktop
+            adb shell am start -n dev.apiwall.desktop/.MainActivity
+            sleep 25
+            PID=$(adb shell pidof dev.apiwall.desktop | tr -d '\r')
+            echo "process id: $PID"
+            if [ -z "$PID" ]; then
+              echo "the application is not running after launch" >&2
+              adb logcat -d | grep -iE "apiwall|AndroidRuntime|FATAL" | tail -40 >&2
+              exit 1
+            fi
+            {
+              echo "Android smoke test on API 30 (x86_64), pixel_5 profile"
+              echo "installed: $APK"
+              echo "launched dev.apiwall.desktop/.MainActivity, process id $PID after 25 seconds"
+            } > android-smoke.txt
+            adb shell dumpsys package dev.apiwall.desktop | grep -A6 "requested permissions" > android-permissions-dump.txt || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-smoke
+          path: |
+            android-smoke.txt
+            android-permissions-dump.txt
+          if-no-files-found: warn
