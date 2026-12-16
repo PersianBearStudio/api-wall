@@ -20,6 +20,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # linuxdeploy ships as an AppImage; running it in place needs FUSE, which a container or a
+  # restricted runner may refuse. Extract-and-run avoids that entirely.
+  APPIMAGE_EXTRACT_AND_RUN: "1"
 
 jobs:
   linux:
@@ -50,10 +53,10 @@ jobs:
       - name: Cache the Tauri CLI
         uses: actions/cache@v4
         with:
-          path: ~/.cargo/bin/tauri
+          path: ~/.cargo/bin/cargo-tauri
           key: tauri-cli-${{ runner.os }}-v2
       - name: Install the Tauri CLI
-        run: command -v tauri >/dev/null || cargo install tauri-cli --version "^2" --locked
+        run: command -v cargo-tauri >/dev/null || cargo install tauri-cli --version "^2" --locked
       - name: Build packages
         run: cargo tauri build --bundles deb,appimage
       - name: Collect artifacts
@@ -91,11 +94,11 @@ jobs:
       - name: Cache the Tauri CLI
         uses: actions/cache@v4
         with:
-          path: ~/.cargo/bin/tauri.exe
+          path: ~/.cargo/bin/cargo-tauri.exe
           key: tauri-cli-${{ runner.os }}-v2
       - name: Install the Tauri CLI
         shell: bash
-        run: command -v tauri >/dev/null || cargo install tauri-cli --version "^2" --locked
+        run: command -v cargo-tauri >/dev/null || cargo install tauri-cli --version "^2" --locked
       - name: Build packages
         run: cargo tauri build --bundles nsis
       - name: Collect artifacts
@@ -128,11 +131,22 @@ jobs:
       - name: Install the Android SDK components and NDK
         run: |
           set -euo pipefail
+          set -euo pipefail
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager --install "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10946227"
+          # The runner keeps the command line tools in a versioned folder that is not on PATH.
+          SDKMGR="$(find "$SDK" -type f -name sdkmanager -path '*cmdline-tools*bin*' 2>/dev/null | head -1)"
+          if [ -z "$SDKMGR" ]; then
+            echo "sdkmanager was not found under $SDK" >&2
+            exit 1
+          fi
+          echo "$(dirname "$SDKMGR")" >> "$GITHUB_PATH"
+          export PATH="$(dirname "$SDKMGR"):$PATH"
+          set +o pipefail   # `yes |` exits non-zero once sdkmanager stops reading
+          yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+          "$SDKMGR" --install "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10946227"
           echo "NDK_HOME=$SDK/ndk/26.1.10946227" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$SDK/ndk/26.1.10946227" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
@@ -154,10 +168,10 @@ jobs:
       - name: Cache the Tauri CLI
         uses: actions/cache@v4
         with:
-          path: ~/.cargo/bin/tauri
+          path: ~/.cargo/bin/cargo-tauri
           key: tauri-cli-${{ runner.os }}-v2
       - name: Install the Tauri CLI
-        run: command -v tauri >/dev/null || cargo install tauri-cli --version "^2" --locked
+        run: command -v cargo-tauri >/dev/null || cargo install tauri-cli --version "^2" --locked
       - name: Generate the Android project
         working-directory: apps/desktop
         run: cargo tauri android init --ci
