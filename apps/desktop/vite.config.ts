@@ -16,28 +16,31 @@ const asClassicScript: Plugin = {
   },
 };
 
-const target = process.env.APIWALL_BUILD_TARGET ?? "main";
-const entry = target === "secure" ? "secure.html" : "index.html";
-
-export default defineConfig({
-  plugins: [react(), asClassicScript],
-  clearScreen: false,
-  server: { port: 1420, strictPort: true },
-  build: {
-    target: "es2020",
-    sourcemap: false,
-    // A second pass must not delete the first pass's output.
-    emptyOutDir: target !== "secure",
-    modulePreload: false,
-    cssCodeSplit: false,
-    rollupOptions: {
-      input: entry,
-      output: {
-        format: "iife",
-        inlineDynamicImports: true,
-        entryFileNames: target === "secure" ? "assets/secure.js" : "assets/main.js",
-        assetFileNames: target === "secure" ? "assets/secure[extname]" : "assets/main[extname]",
+// Two entries cannot share one IIFE bundle, so the build runs twice and the target is selected
+// with Vite's own `--mode` flag. That keeps the script identical on cmd.exe, PowerShell and a
+// POSIX shell, which `FOO=bar vite build` would not.
+export default defineConfig(({ mode }) => {
+  const target = mode === "secure" ? "secure" : "main";
+  return {
+    plugins: [react(), asClassicScript],
+    clearScreen: false,
+    server: { port: 1420, strictPort: true },
+    build: {
+      target: "es2020",
+      sourcemap: false,
+      // The second pass must not delete the first pass's output.
+      emptyOutDir: target !== "secure",
+      modulePreload: false,
+      cssCodeSplit: false,
+      rollupOptions: {
+        input: target === "secure" ? "secure.html" : "index.html",
+        output: {
+          format: "iife",
+          inlineDynamicImports: true,
+          entryFileNames: target === "secure" ? "assets/secure.js" : "assets/main.js",
+          assetFileNames: target === "secure" ? "assets/secure[extname]" : "assets/main[extname]",
+        },
       },
     },
-  },
+  };
 });

@@ -1,8 +1,9 @@
 {
-  "$schema": "../gen/schemas/mobile-schema.json",
   "identifier": "mobile",
   "description": "The same minimum surface for the single mobile webview, which hosts both the application and the secure overlay.",
-  "windows": ["main"],
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "core:default",
     "clipboard-manager:allow-write-text",
