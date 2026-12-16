@@ -306,6 +306,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           ls -la /dev/kvm
       - name: Start an emulator, install and launch the application
+        timeout-minutes: 25
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
@@ -314,7 +315,6 @@ jobs:
           profile: pixel_5
           disable-animations: true
           emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
-          timeout-minutes: 20
           script: |
             set -e
             APK=$(ls artifacts/*.apk | head -1)
