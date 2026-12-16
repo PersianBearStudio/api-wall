@@ -187,14 +187,15 @@ fn apply_pragmas(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Advisory lock so two processes cannot open the same vault. SQLite's own locking protects the
-/// file, but not against a second process holding a stale in-memory key set.
+/// Advisory lock so two processes cannot open the same vault.
+///
+/// SQLite's own locking protects the file, but not against a second process holding a stale
+/// in-memory key set, so the application takes an explicit lock for the whole session.
 struct FileLock {
-    #[cfg(unix)]
-    #[allow(dead_code)] // held so the advisory lock stays held; dropping it releases the lock
+    /// Held for the lifetime of the lock. On Unix this is the `flock` holder; on Windows the
+    /// exclusive open is itself the lock.
+    #[allow(dead_code)]
     file: std::fs::File,
-    #[cfg(windows)]
-    handle: std::os::windows::io::OwnedHandle,
     path: PathBuf,
 }
 
@@ -209,8 +210,8 @@ impl FileLock {
             .write(true)
             .truncate(false)
             .open(&path)
-            .map_err(|e| ApiWallError::Io(format!("cannot create lock file: {e}").into()))?;
-        // SAFETY: valid fd borrowed from `file`, which outlives the lock.
+            .map_err(|e| ApiWallError::Io(format!("cannot create the lock file: {e}").into()))?;
+        // SAFETY: a valid descriptor borrowed from `file`, which outlives the lock.
         let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         if rc != 0 {
             return Err(ApiWallError::conflict(
@@ -220,13 +221,11 @@ impl FileLock {
         Ok(FileLock { file, path })
     }
 
+    /// On Windows, `share_mode(0)` denies every other opener, which is the whole guarantee
+    /// needed. An explicit `LockFileEx` call would add handle juggling for no benefit.
     #[cfg(windows)]
     fn acquire(vault: &Path) -> Result<Self> {
         use std::os::windows::fs::OpenOptionsExt;
-        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-        use windows_sys::Win32::Storage::FileSystem::{
-            LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
-        };
         let path = lock_path(vault);
         let file = fs::OpenOptions::new()
             .create(true)
@@ -234,38 +233,19 @@ impl FileLock {
             .write(true)
             .share_mode(0)
             .open(&path)
-            .map_err(|e| ApiWallError::Io(format!("cannot create lock file: {e}").into()))?;
-        let mut overlapped: windows_sys::Win32::System::IO::OVERLAPPED =
-            unsafe { std::mem::zeroed() };
-        // SAFETY: valid handle, overlapped outlives the call.
-        let rc = unsafe {
-            LockFileEx(
-                file.as_raw_handle() as _,
-                LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
-                0,
-                u32::MAX,
-                u32::MAX,
-                &mut overlapped,
-            )
-        };
-        if rc == 0 {
-            return Err(ApiWallError::conflict(
-                "this vault is already open in another API Wall process",
-            ));
-        }
-        let handle: OwnedHandle = unsafe { OwnedHandle::from_raw_handle(file.into_raw_handle()) };
-        Ok(FileLock { handle, path })
+            .map_err(|_| {
+                ApiWallError::conflict("this vault is already open in another API Wall process")
+            })?;
+        Ok(FileLock { file, path })
     }
 }
 
 impl Drop for FileLock {
     fn drop(&mut self) {
-        // Best effort: the operating system releases the lock when the handle closes anyway.
+        // Best effort. On Windows the file cannot be removed while it is still open, so a
+        // zero-byte lock file can remain; exclusivity comes from the open mode, not from the
+        // file existing.
         let _ = fs::remove_file(&self.path);
-        #[cfg(windows)]
-        {
-            let _ = &self.handle;
-        }
     }
 }
 

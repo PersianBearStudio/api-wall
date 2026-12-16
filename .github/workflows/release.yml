@@ -296,6 +296,15 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      # Hardware acceleration has to be enabled explicitly; without it the emulator either
+      # refuses to boot or takes longer than the runner's patience.
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -la /dev/kvm
       - name: Start an emulator, install and launch the application
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -304,7 +313,8 @@ jobs:
           arch: x86_64
           profile: pixel_5
           disable-animations: true
-          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
+          timeout-minutes: 20
           script: |
             set -e
             APK=$(ls artifacts/*.apk | head -1)

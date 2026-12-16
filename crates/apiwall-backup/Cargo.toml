@@ -9,10 +9,7 @@ apiwall-core.workspace = true
 apiwall-crypto.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-zeroize.workspace = true
-thiserror.workspace = true
 hkdf.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
-hex.workspace = true
