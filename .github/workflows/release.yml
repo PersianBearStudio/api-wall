@@ -220,51 +220,60 @@ jobs:
         working-directory: apps/desktop
         run: |
           cargo tauri android build --apk --aab
-      - name: Sign the release APK with a debug key
-        working-directory: apps/desktop
+      # Paths are relative to the repository root: `tauri android init` writes its Gradle
+      # project into `apps/desktop/src-tauri/gen/android`, not next to the frontend.
+      - name: Sign the release APK with a development key
         run: |
           set -euo pipefail
-          APK=$(find gen/android -name "*-release-unsigned.apk" | head -1)
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BT="$(find "$SDK/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)"
+          echo "build tools: $BT"
+          APK="$(find apps/desktop/src-tauri/gen/android -name '*-release-unsigned.apk' | head -1 || true)"
           if [ -z "$APK" ]; then
-            echo "no unsigned release APK produced; falling back to any release APK"
-            APK=$(find gen/android -name "*release*.apk" | head -1)
+            APK="$(find apps/desktop/src-tauri/gen/android -name '*release*.apk' | head -1 || true)"
+          fi
+          if [ -z "$APK" ]; then
+            echo "no release APK was produced" >&2
+            find apps/desktop/src-tauri/gen/android -name '*.apk' >&2 || true
+            exit 1
           fi
           echo "selected APK: $APK"
-          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          KS="$RUNNER_TEMP/debug.keystore"
-          if [ "${APK%-unsigned.apk}" != "$APK" ]; then
+          if [ "${APK}" != "${APK%-unsigned.apk}" ]; then
+            KS="$RUNNER_TEMP/apiwall-dev.keystore"
             keytool -genkeypair -keystore "$KS" -storepass android -keypass android \
-              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+              -alias apiwalldebug -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=API Wall Development,O=API Wall,C=IR"
             "$BT/zipalign" -f -p 4 "$APK" "$RUNNER_TEMP/aligned.apk"
             "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
-              --out "$RUNNER_TEMP/signed.apk" "$RUNNER_TEMP/aligned.apk"
-            APK="$RUNNER_TEMP/signed.apk"
+              --out "$RUNNER_TEMP/apiwall-signed.apk" "$RUNNER_TEMP/aligned.apk"
+            APK="$RUNNER_TEMP/apiwall-signed.apk"
           fi
           echo "APK_PATH=$APK" >> "$GITHUB_ENV"
-          mkdir -p ../../out
-          # Record the signing certificate and the exact permission set of the shipped APK, so
-          # the claim "it asks for nothing but internet" can be checked rather than believed.
+          mkdir -p out
           {
             echo "APK: $(basename "$APK")"
             echo
             echo "== signing certificate =="
             "$BT/apksigner" verify --print-certs "$APK" || true
             echo
-            echo "== permissions =="
+            echo "== declared permissions =="
             "$BT/aapt2" dump permissions "$APK" || true
-          } > ../../out/android-apk-inspection.txt
-          cat ../../out/android-apk-inspection.txt
+          } > out/android-apk-inspection.txt
+          cat out/android-apk-inspection.txt
+
       - name: Collect artifacts
-        working-directory: apps/desktop
         run: |
           set -euo pipefail
-          mkdir -p ../../out
+          mkdir -p out
           V="${{ github.event.inputs.version || '0.1.0' }}"
-          cp "$APK_PATH" "../../out/api-wall-${V}-android.apk"
-          AAB=$(find gen/android -name "*.aab" | head -1) || true
-          if [ -n "${AAB:-}" ]; then cp "$AAB" "../../out/api-wall-${V}-android.aab"; fi
-          ls -la ../../out
+          cp "$APK_PATH" "out/api-wall-${V}-android.apk"
+          AAB="$(find apps/desktop/src-tauri/gen/android -name '*.aab' | head -1 || true)"
+          if [ -n "$AAB" ]; then
+            cp "$AAB" "out/api-wall-${V}-android.aab"
+          else
+            echo "no app bundle was produced"
+          fi
+          ls -la out
       - uses: actions/upload-artifact@v4
         with:
           name: android
