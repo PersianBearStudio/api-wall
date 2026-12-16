@@ -14,7 +14,7 @@ use apiwall_app::{
 use apiwall_core::ApiWallError;
 use apiwall_providers::NetworkPolicy;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
 type CmdResult<T> = Result<T, String>;
 
@@ -30,23 +30,52 @@ fn app(state: &State<'_, AppState>) -> CmdResult<std::sync::Arc<App>> {
 #[derive(Serialize)]
 pub struct Environment {
     pub version: String,
-    pub default_vault_dir: String,
     pub platform: String,
+    /// Mobile platforms have a single webview and no file browser, so the interface hides the
+    /// path field and always uses the value below.
+    pub mobile: bool,
+    pub default_vault_path: String,
 }
 
-#[tauri::command]
-pub fn app_environment() -> Environment {
-    // Logged so that a headless environment can prove the renderer mounted and the IPC bridge
-    // is alive, which is otherwise impossible to observe without a display.
-    tracing::info!("the interface requested the environment; the IPC bridge is live");
+/// Where a new vault is created by default.
+///
+/// Desktop keeps it in the user's documents so it is easy to find and copy; mobile uses the
+/// application's private data directory, which is the only location a sandboxed app may write
+/// to without asking for a storage permission.
+pub fn default_vault_file<R: Runtime>(app: &AppHandle<R>) -> String {
+    if cfg!(any(target_os = "android", target_os = "ios")) {
+        if let Ok(dir) = app.path().app_data_dir() {
+            return dir.join("apiwall.vault.db").to_string_lossy().to_string();
+        }
+    }
     let home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
         .unwrap_or_else(|_| ".".into());
+    let documents = std::path::Path::new(&home).join("Documents");
+    let base = if documents.is_dir() {
+        documents
+    } else {
+        std::path::PathBuf::from(&home)
+    };
+    base.join("apiwall.vault.db").to_string_lossy().to_string()
+}
+
+#[tauri::command]
+pub fn app_environment(app_handle: AppHandle) -> Environment {
+    // Logged so that a headless environment can prove the renderer mounted and the IPC bridge
+    // is alive, which is otherwise impossible to observe without a display.
+    tracing::info!("the interface requested the environment; the IPC bridge is live");
     Environment {
         version: env!("CARGO_PKG_VERSION").to_string(),
-        default_vault_dir: format!("{home}/Documents"),
         platform: std::env::consts::OS.to_string(),
+        mobile: cfg!(any(target_os = "android", target_os = "ios")),
+        default_vault_path: default_vault_file(&app_handle),
     }
+}
+
+#[tauri::command]
+pub fn default_vault_path(app_handle: AppHandle) -> String {
+    default_vault_file(&app_handle)
 }
 
 // -- vault -----------------------------------------------------------------
@@ -176,6 +205,7 @@ pub struct CopyResult {
 pub fn secret_copy(
     state: State<'_, AppState>,
     guard: State<'_, ClipboardGuard>,
+    app_handle: AppHandle,
     id: String,
     field: String,
     ttl_seconds: Option<u64>,
@@ -186,7 +216,7 @@ pub fn secret_copy(
         .with_secret(&id, &field, |bytes| bytes.to_vec())
         .map_err(err)?;
     let zeroizing = zeroize::Zeroizing::new(value);
-    let clears_at = guard.copy(&zeroizing, ttl)?;
+    let clears_at = guard.copy(&app_handle, &zeroizing, ttl)?;
     Ok(CopyResult {
         copied: true,
         clears_at,

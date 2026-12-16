@@ -1,13 +1,15 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Minimum surface: window management for the main and secure windows only. Every application action is a custom command whose security policy lives in Rust.",
+  "description": "Minimum surface. Every application action is a custom command whose security policy lives in Rust; the only plugin permissions granted are the clipboard pair the copy action needs, and the window operations the secure surface uses.",
   "windows": ["main", "secure"],
   "permissions": [
     "core:default",
     "core:window:allow-show",
     "core:window:allow-hide",
     "core:window:allow-close",
-    "core:window:allow-set-focus"
+    "core:window:allow-set-focus",
+    "clipboard-manager:allow-write-text",
+    "clipboard-manager:allow-read-text"
   ]
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, onUnlocked } from "./api";
+import { api, onReveal, onSecureClose, onSecureMode, onUnlocked } from "./api";
+import SecureOverlay, { RevealOverlay } from "./SecureOverlay";
 import type {
   AuditVerifyView,
   AuditView,
@@ -94,6 +95,9 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [validating, setValidating] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  /** The secure surface, when this platform renders it as an overlay rather than a window. */
+  const [secureOverlay, setSecureOverlay] = useState<{ mode: string; label: string | null } | null>(null);
+  const [revealed, setRevealed] = useState<{ value: string; expires_at: number } | null>(null);
   const toastSeq = useRef(1);
 
   const lang: Lang = (settings?.language === "fa" ? "fa" : "en") as Lang;
@@ -138,7 +142,7 @@ export default function App() {
       .environment()
       .then((e) => {
         setEnv(e);
-        setVaultPath((current) => current || `${e.default_vault_dir}/apiwall.vault.db`);
+        setVaultPath((current) => current || e.default_vault_path);
       })
       .catch(fail);
   }, [fail]);
@@ -162,6 +166,43 @@ export default function App() {
     // which is what the user expects immediately after unlocking.
   }, []);
 
+  // The secure surface pushes its state here on platforms with a single webview. On desktop
+  // these events are addressed to the separate window and never reach this listener.
+  useEffect(() => {
+    let unlistenMode: (() => void) | undefined;
+    let unlistenReveal: (() => void) | undefined;
+    let unlistenClose: (() => void) | undefined;
+    onSecureMode((payload) => {
+      setRevealed(null);
+      setSecureOverlay({ mode: payload.mode, label: payload.label });
+    })
+      .then((fn) => {
+        unlistenMode = fn;
+      })
+      .catch(() => undefined);
+    onReveal((payload) => {
+      setSecureOverlay(null);
+      setRevealed(payload);
+    })
+      .then((fn) => {
+        unlistenReveal = fn;
+      })
+      .catch(() => undefined);
+    onSecureClose(() => {
+      setSecureOverlay(null);
+      setRevealed(null);
+    })
+      .then((fn) => {
+        unlistenClose = fn;
+      })
+      .catch(() => undefined);
+    return () => {
+      unlistenMode?.();
+      unlistenReveal?.();
+      unlistenClose?.();
+    };
+  }, []);
+
   useEffect(() => {
     if (settings) {
       document.documentElement.lang = lang;
@@ -183,6 +224,33 @@ export default function App() {
       cancelled = true;
     };
   }, [info, fail]);
+
+  const closeSecure = useCallback(() => {
+    setSecureOverlay(null);
+    setRevealed(null);
+    api.secureClose().catch(() => undefined);
+  }, []);
+
+  const secureLayer = (
+    <>
+      {secureOverlay && (
+        <SecureOverlay
+          mode={secureOverlay.mode as "unlock" | "create" | "stepup" | "change_password"}
+          label={secureOverlay.label}
+          lang={lang}
+          vaultPath={vaultPath}
+          onClose={closeSecure}
+          onStateChanged={() => {
+            void refresh().catch(() => undefined);
+            void refreshInfo().catch(() => undefined);
+          }}
+        />
+      )}
+      {revealed && (
+        <RevealOverlay value={revealed.value} expiresAt={revealed.expires_at} lang={lang} onClose={closeSecure} />
+      )}
+    </>
+  );
 
   const selected = useMemo(
     () => credentials.find((c) => c.id === selectedId) ?? null,
@@ -316,18 +384,22 @@ export default function App() {
             <h1>{t("app_name")}</h1>
             <p className="card-sub">{t("tagline")}</p>
 
-            <div className="field">
-              <label htmlFor="vault-path">{t("vault_path")}</label>
-              <input
-                id="vault-path"
-                className="input mono"
-                value={vaultPath}
-                onChange={(e) => setVaultPath(e.target.value)}
-                spellCheck={false}
-                autoComplete="off"
-              />
-              <span className="field-help">{t("vault_path_hint")}</span>
-            </div>
+            {env?.mobile ? (
+              <p className="note mono">{vaultPath}</p>
+            ) : (
+              <div className="field">
+                <label htmlFor="vault-path">{t("vault_path")}</label>
+                <input
+                  id="vault-path"
+                  className="input mono"
+                  value={vaultPath}
+                  onChange={(e) => setVaultPath(e.target.value)}
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+                <span className="field-help">{t("vault_path_hint")}</span>
+              </div>
+            )}
 
             <div className="field-row">
               <button className="btn btn-primary" onClick={openVault} disabled={busy || !vaultPath}>
@@ -341,6 +413,7 @@ export default function App() {
             {env && <p className="note mono">{env.platform} · v{env.version}</p>}
           </div>
         </div>
+        {secureLayer}
         <Toasts items={toasts} />
       </div>
     );
@@ -361,6 +434,7 @@ export default function App() {
             </div>
           </div>
         </div>
+        {secureLayer}
         <Toasts items={toasts} />
       </div>
     );
@@ -659,6 +733,7 @@ export default function App() {
         />
       )}
 
+      {secureLayer}
       <Toasts items={toasts} />
     </div>
   );
@@ -1024,7 +1099,7 @@ function BackupModal(props: {
   notify: (text: string) => void;
   fail: (e: unknown) => void;
 }) {
-  const [path, setPath] = useState(`${props.env.default_vault_dir}/apiwall-backup.apiwallbackup`);
+  const [path, setPath] = useState(`${props.env.default_vault_path}.backup`);
   const [passphrase, setPassphrase] = useState("");
   const [busy, setBusy] = useState(false);
 

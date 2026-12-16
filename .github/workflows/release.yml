@@ -1,0 +1,190 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to publish, without the leading v (for example 0.1.0)
+        required: true
+        default: "0.1.0"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux packages
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev \
+            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev \
+            pkg-config build-essential file wget curl
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Build the interface
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npm run build
+      - name: Cache the Tauri CLI
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/tauri
+          key: tauri-cli-${{ runner.os }}-v2
+      - name: Install the Tauri CLI
+        run: command -v tauri >/dev/null || cargo install tauri-cli --version "^2" --locked
+      - name: Build packages
+        run: cargo tauri build --bundles deb,appimage
+      - name: Collect artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          V="${{ github.event.inputs.version || '0.1.0' }}"
+          cp target/release/bundle/appimage/*.AppImage "out/api-wall-${V}-linux-x86_64.AppImage"
+          cp target/release/bundle/deb/*.deb           "out/api-wall-${V}-linux-amd64.deb"
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: out/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows packages
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Build the interface
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npm run build
+      - name: Cache the Tauri CLI
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/tauri.exe
+          key: tauri-cli-${{ runner.os }}-v2
+      - name: Install the Tauri CLI
+        shell: bash
+        run: command -v tauri >/dev/null || cargo install tauri-cli --version "^2" --locked
+      - name: Build packages
+        run: cargo tauri build --bundles nsis
+      - name: Collect artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          V="${{ github.event.inputs.version || '0.1.0' }}"
+          find target/release/bundle -name "*.exe" -exec cp {} "out/api-wall-${V}-windows-x64-setup.exe" \;
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: out/*
+          if-no-files-found: error
+
+  android:
+    name: Android packages
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: Install the Android SDK components and NDK
+        run: |
+          sdkmanager --install "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10946227"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/26.1.10946227" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Build the interface
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npm run build
+      - name: Cache the Tauri CLI
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/tauri
+          key: tauri-cli-${{ runner.os }}-v2
+      - name: Install the Tauri CLI
+        run: command -v tauri >/dev/null || cargo install tauri-cli --version "^2" --locked
+      - name: Generate the Android project
+        working-directory: apps/desktop
+        run: cargo tauri android init --ci
+      - name: Build the APK and the app bundle
+        working-directory: apps/desktop
+        run: |
+          cargo tauri android build --apk --aab
+      - name: Sign the release APK with a debug key
+        working-directory: apps/desktop
+        run: |
+          set -euo pipefail
+          APK=$(find gen/android -name "*-release-unsigned.apk" | head -1)
+          if [ -z "$APK" ]; then
+            echo "no unsigned release APK produced; falling back to any release APK"
+            APK=$(find gen/android -name "*release*.apk" | head -1)
+          fi
+          echo "selected APK: $APK"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          KS="$RUNNER_TEMP/debug.keystore"
+          if [ "${APK%-unsigned.apk}" != "$APK" ]; then
+            keytool -genkeypair -keystore "$KS" -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            "$BT/zipalign" -f -p 4 "$APK" "$RUNNER_TEMP/aligned.apk"
+            "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
+              --out "$RUNNER_TEMP/signed.apk" "$RUNNER_TEMP/aligned.apk"
+            APK="$RUNNER_TEMP/signed.apk"
+          fi
+          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+          "$BT/apksigner" verify --print-certs "$APK" || true
+      - name: Collect artifacts
+        working-directory: apps/desktop
+        run: |
+          set -euo pipefail
+          mkdir -p ../../out
+          V="${{ github.event.inputs.version || '0.1.0' }}"
+          cp "$APK_PATH" "../../out/api-wall-${V}-android.apk"
+          AAB=$(find gen/android -name "*.aab" | head -1) || true
+          if [ -n "${AAB:-}" ]; then cp "$AAB" "../../out/api-wall-${V}-android.aab"; fi
+          ls -la ../../out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: out/*
+          if-no-files-found: error

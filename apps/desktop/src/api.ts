@@ -183,8 +183,11 @@ export interface ImportPreview {
 
 export interface Environment {
   version: string;
-  default_vault_dir: string;
   platform: string;
+  /** Mobile platforms have one webview and no file browser, so the interface hides the path
+   *  field and the secure surface is rendered as an overlay instead of a second window. */
+  mobile: boolean;
+  default_vault_path: string;
 }
 
 export interface CopyResult {
@@ -211,6 +214,7 @@ export interface ImportApplied {
 
 export const api = {
   environment: () => invoke<Environment>("app_environment"),
+  defaultVaultPath: () => invoke<string>("default_vault_path"),
 
   vaultOpenPath: (path: string) => invoke<VaultInfo>("vault_open_path", { path }),
   vaultInfo: () => invoke<VaultInfo>("vault_info"),
@@ -275,7 +279,7 @@ export const api = {
 
   secureBegin: (mode: "unlock" | "create" | "stepup" | "change_password", path?: string) =>
     invoke<void>("secure_begin", { mode, path: path ?? null }),
-  secureSubmit: (mode: string, password: string, path?: string) =>
+  secureSubmit: (mode: string, password: string, path?: string | null) =>
     invoke<SecureOutcome>("secure_submit", { mode, password, path: path ?? null }),
   secureChangePassword: (current: string, next: string) =>
     invoke<void>("secure_change_password", { current, next }),
@@ -290,4 +294,22 @@ export interface RevealPayload {
 
 export function onUnlocked(handler: (info: VaultInfo) => void): Promise<UnlistenFn> {
   return listen<VaultInfo>("apiwall:unlocked", (event) => handler(event.payload));
+}
+
+export interface SecureModePayload {
+  mode: "unlock" | "create" | "stepup" | "change_password";
+  label: string | null;
+}
+
+/** Only delivered on platforms where the secure surface is an overlay in this window. */
+export function onSecureMode(handler: (payload: SecureModePayload) => void): Promise<UnlistenFn> {
+  return listen<SecureModePayload>("apiwall:secure-mode", (event) => handler(event.payload));
+}
+
+export function onSecureClose(handler: () => void): Promise<UnlistenFn> {
+  return listen<null>("apiwall:secure-close", () => handler());
+}
+
+export function onReveal(handler: (payload: RevealPayload) => void): Promise<UnlistenFn> {
+  return listen<RevealPayload>("apiwall:reveal", (event) => handler(event.payload));
 }
