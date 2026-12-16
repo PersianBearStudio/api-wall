@@ -187,7 +187,19 @@ jobs:
           set +o pipefail   # `yes |` exits non-zero once sdkmanager stops reading
           yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
           set -o pipefail
-          "$SDKMGR" --install "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;27.2.12479018" "ndk;26.1.10909125"
+          # The NDK is a large download and the SDK repository occasionally serves a truncated
+          # archive ("Archive is not a ZIP archive"). Clear the partial files and retry rather
+          # than failing the whole release.
+          install_pkg() {
+            for attempt in 1 2 3; do
+              if "$SDKMGR" --install "$@"; then return 0; fi
+              echo "sdkmanager attempt $attempt failed; clearing partial downloads" >&2
+              rm -rf "$SDK/.temp" "$SDK/.downloadIntermediates" "$SDK/ndk/27.2.12479018" 2>/dev/null || true
+              sleep 10
+            done
+            return 1
+          }
+          install_pkg "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;27.2.12479018"
           echo "NDK_HOME=$SDK/ndk/27.2.12479018" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$SDK/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
