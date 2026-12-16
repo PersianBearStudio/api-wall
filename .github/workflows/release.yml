@@ -315,27 +315,10 @@ jobs:
           profile: pixel_5
           disable-animations: true
           emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
+          # The action executes each line of `script` in its own shell, so shell variables do
+          # not survive from one line to the next. Everything therefore runs as one command.
           script: |
-            set -e
-            APK=$(ls artifacts/*.apk | head -1)
-            echo "installing $APK"
-            adb install -r -t "$APK"
-            adb shell pm list packages | grep dev.apiwall.desktop
-            adb shell am start -n dev.apiwall.desktop/.MainActivity
-            sleep 25
-            PID=$(adb shell pidof dev.apiwall.desktop | tr -d '\r')
-            echo "process id: $PID"
-            if [ -z "$PID" ]; then
-              echo "the application is not running after launch" >&2
-              adb logcat -d | grep -iE "apiwall|AndroidRuntime|FATAL" | tail -40 >&2
-              exit 1
-            fi
-            {
-              echo "Android smoke test on API 30 (x86_64), pixel_5 profile"
-              echo "installed: $APK"
-              echo "launched dev.apiwall.desktop/.MainActivity, process id $PID after 25 seconds"
-            } > android-smoke.txt
-            adb shell dumpsys package dev.apiwall.desktop | grep -A6 "requested permissions" > android-permissions-dump.txt || true
+            set -e; APK=$(ls artifacts/*.apk | head -1); echo "installing $APK"; adb install -r -t "$APK"; adb shell pm list packages | grep dev.apiwall.desktop; adb shell am start -n dev.apiwall.desktop/.MainActivity; sleep 25; PID=$(adb shell pidof dev.apiwall.desktop | tr -d '\r'); echo "process id after 25 seconds: [$PID]"; if [ -z "$PID" ]; then adb logcat -d | grep -iE "apiwall|AndroidRuntime|FATAL" | tail -40; exit 1; fi; printf 'Android smoke test on API 30 (x86_64), pixel_5 profile\ninstalled: %s\nlaunched dev.apiwall.desktop/.MainActivity, process id %s after 25 seconds\n' "$APK" "$PID" > android-smoke.txt; adb shell dumpsys package dev.apiwall.desktop | grep -A8 "requested permissions" > android-permissions-dump.txt || true; echo "smoke test passed"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
