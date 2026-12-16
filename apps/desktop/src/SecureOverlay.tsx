@@ -75,8 +75,21 @@ export default function SecureOverlay({
     setError(null);
     setBusy(true);
     try {
+      // Creating a vault has no "current" password, so only the new password pair is used and
+      // the confirmation is actually compared.
+      if (mode === "create") {
+        if (!next || next !== confirm) {
+          throw new Error(t("mismatch"));
+        }
+        const outcome = await api.secureSubmit("create", next, vaultPath);
+        onStateChanged();
+        if (!outcome.revealed) {
+          onClose();
+        }
+        return;
+      }
       if (mode === "change_password") {
-        if (next !== confirm) {
+        if (!next || next !== confirm) {
           throw new Error(t("mismatch"));
         }
         await api.secureChangePassword(current, next);
@@ -84,7 +97,7 @@ export default function SecureOverlay({
         onClose();
         return;
       }
-      const outcome = await api.secureSubmit(mode, current, mode === "create" ? vaultPath : null);
+      const outcome = await api.secureSubmit(mode, current, null);
       onStateChanged();
       if (!outcome.revealed) {
         onClose();
@@ -113,26 +126,30 @@ export default function SecureOverlay({
               : t("unlock_prompt")}
         </p>
 
-        <div className="field">
-          <label htmlFor="ov-current">
-            {mode === "change_password" ? t("current_password") : t("master_password")}
-          </label>
-          <input
-            id="ov-current"
-            ref={currentRef}
-            className="input"
-            type="password"
-            value={current}
-            onChange={(e) => setCurrent(e.target.value)}
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </div>
+        {mode !== "create" && (
+          <div className="field">
+            <label htmlFor="ov-current">
+              {mode === "change_password" ? t("current_password") : t("master_password")}
+            </label>
+            <input
+              id="ov-current"
+              ref={currentRef}
+              className="input"
+              type="password"
+              value={current}
+              onChange={(e) => setCurrent(e.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </div>
+        )}
 
         {(mode === "create" || mode === "change_password") && (
           <>
             <div className="field">
-              <label htmlFor="ov-next">{t("new_password")}</label>
+              <label htmlFor="ov-next">
+                {mode === "create" ? t("master_password") : t("new_password")}
+              </label>
               <input
                 id="ov-next"
                 className="input"
@@ -177,7 +194,11 @@ export default function SecureOverlay({
           <button className="btn" onClick={onClose} disabled={busy}>
             {t("cancel")}
           </button>
-          <button className="btn btn-primary" onClick={submit} disabled={busy || !current}>
+          <button
+            className="btn btn-primary"
+            onClick={submit}
+            disabled={busy || (mode === "create" ? !next : !current)}
+          >
             {t("continue")}
           </button>
         </div>

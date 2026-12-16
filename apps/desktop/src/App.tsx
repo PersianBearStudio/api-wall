@@ -99,6 +99,10 @@ export default function App() {
   const [secureOverlay, setSecureOverlay] = useState<{ mode: string; label: string | null } | null>(null);
   const [revealed, setRevealed] = useState<{ value: string; expires_at: number } | null>(null);
   const toastSeq = useRef(1);
+  /** The secure overlay is a mobile-only affordance; see the listener effect below. */
+  const isMobileRef = useRef(false);
+
+  isMobileRef.current = env?.mobile ?? false;
 
   const lang: Lang = (settings?.language === "fa" ? "fa" : "en") as Lang;
   const t = useCallback((key: StringKey) => translate(lang, key), [lang]);
@@ -173,6 +177,9 @@ export default function App() {
     let unlistenReveal: (() => void) | undefined;
     let unlistenClose: (() => void) | undefined;
     onSecureMode((payload) => {
+      // Belt and braces: on desktop the secure surface is a separate window, and this renderer
+      // must never show a password prompt even if an event were delivered here by mistake.
+      if (!isMobileRef.current) return;
       setRevealed(null);
       setSecureOverlay({ mode: payload.mode, label: payload.label });
     })
@@ -181,6 +188,7 @@ export default function App() {
       })
       .catch(() => undefined);
     onReveal((payload) => {
+      if (!isMobileRef.current) return;
       setSecureOverlay(null);
       setRevealed(payload);
     })
@@ -189,6 +197,7 @@ export default function App() {
       })
       .catch(() => undefined);
     onSecureClose(() => {
+      if (!isMobileRef.current) return;
       setSecureOverlay(null);
       setRevealed(null);
     })

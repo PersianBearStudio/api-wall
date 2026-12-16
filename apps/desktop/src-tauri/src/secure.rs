@@ -113,15 +113,18 @@ pub fn show<R: Runtime>(
     };
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().map_err(|e| e.to_string())?;
-    window
-        .emit(
-            "apiwall:secure-mode",
-            ModePayload {
-                mode: mode.as_str().to_string(),
-                label,
-            },
-        )
-        .map_err(|e| e.to_string())?;
+    // `WebviewWindow::emit` broadcasts to every webview in Tauri 2, which would deliver the
+    // password prompt to the application window as well. The event is addressed to the secure
+    // window by label instead.
+    app.emit_to(
+        "secure",
+        "apiwall:secure-mode",
+        ModePayload {
+            mode: mode.as_str().to_string(),
+            label,
+        },
+    )
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 

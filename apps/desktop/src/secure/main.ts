@@ -84,6 +84,9 @@ function renderForm(label: string | null): void {
   };
   card.append(el("h1", { className: "secure-title", textContent: titles[currentMode] }));
 
+  const isCreate = currentMode === "create";
+  const isChange = currentMode === "change_password";
+
   if (currentMode === "stepup") {
     card.append(
       el("p", {
@@ -93,7 +96,7 @@ function renderForm(label: string | null): void {
           : "Re-authenticate to continue.",
       }),
     );
-  } else if (currentMode === "create") {
+  } else if (isCreate) {
     card.append(
       el("p", {
         className: "secure-sub",
@@ -101,7 +104,7 @@ function renderForm(label: string | null): void {
           "Choose a master password. It is never stored and never leaves this machine, and there is no recovery if it is lost.",
       }),
     );
-  } else if (currentMode === "change_password") {
+  } else if (isChange) {
     card.append(
       el("p", { className: "secure-sub", textContent: "Enter the current password, then the new one." }),
     );
@@ -109,11 +112,24 @@ function renderForm(label: string | null): void {
     card.append(el("p", { className: "secure-sub", textContent: "Your master password unlocks the vault." }));
   }
 
-  card.append(passwordField("pw-current", currentMode === "change_password" ? "Current master password" : "Master password", true));
+  // Which fields exist depends on the mode. Creating a vault has no "current" password, so
+  // showing one would be a lie, and the confirmation must actually be compared.
+  if (!isCreate) {
+    card.append(
+      passwordField(
+        "pw-current",
+        isChange ? "Current master password" : "Master password",
+        true,
+      ),
+    );
+  } else {
+    card.append(passwordField("pw-next", "Master password", true));
+  }
 
-  if (currentMode === "create" || currentMode === "change_password") {
-    card.append(passwordField("pw-next", "New master password"));
-    card.append(passwordField("pw-confirm", "Confirm new master password"));
+  if (isCreate || isChange) {
+    if (isChange) card.append(passwordField("pw-next", "New master password"));
+    card.append(passwordField("pw-confirm", isCreate ? "Confirm master password" : "Confirm new master password"));
+
     const bar = el("div", { className: "strength-bar" }, [
       el("span"),
       el("span"),
@@ -122,9 +138,9 @@ function renderForm(label: string | null): void {
     ]);
     const hint = el("div", { className: "field-help", textContent: "" });
     card.append(bar, hint);
-    const next = card.querySelector<HTMLInputElement>("#pw-next");
-    next?.addEventListener("input", async () => {
-      const value = next.value;
+    const nextInput = card.querySelector<HTMLInputElement>("#pw-next");
+    nextInput?.addEventListener("input", async () => {
+      const value = nextInput.value;
       bar.className = "strength-bar";
       hint.textContent = "";
       if (!value) return;
@@ -144,36 +160,48 @@ function renderForm(label: string | null): void {
   const submit = el("button", { className: "btn btn-primary", textContent: "Continue" });
   const cancel = el("button", { className: "btn", textContent: "Cancel" });
 
+  const read = (id: string): string =>
+    (document.getElementById(id) as HTMLInputElement | null)?.value ?? "";
+
+  const wipe = () => {
+    for (const id of ["pw-current", "pw-next", "pw-confirm"]) {
+      const field = document.getElementById(id) as HTMLInputElement | null;
+      if (field) field.value = "";
+    }
+  };
+
   const doSubmit = async () => {
     error.hidden = true;
-    const current = (document.getElementById("pw-current") as HTMLInputElement).value;
-    const nextInput = document.getElementById("pw-next") as HTMLInputElement | null;
-    const confirmInput = document.getElementById("pw-confirm") as HTMLInputElement | null;
     submit.disabled = true;
     try {
-      if (currentMode === "change_password") {
-        const next = nextInput?.value ?? "";
-        if (next !== (confirmInput?.value ?? "")) {
+      if (isCreate) {
+        const next = read("pw-next");
+        if (!next || next !== read("pw-confirm")) {
           throw new Error("The passwords do not match");
         }
-        await invoke("secure_change_password", { current, next });
-        // Clear every field before anything else happens.
-        (document.getElementById("pw-current") as HTMLInputElement).value = "";
-        if (nextInput) nextInput.value = "";
-        if (confirmInput) confirmInput.value = "";
+        await invoke("secure_submit", { mode: "create", password: next, path: pendingPath });
+        wipe();
         await invoke("secure_close");
         return;
       }
 
-      const path = currentMode === "create" ? await vaultPath() : null;
+      if (isChange) {
+        const next = read("pw-next");
+        if (!next || next !== read("pw-confirm")) {
+          throw new Error("The passwords do not match");
+        }
+        await invoke("secure_change_password", { current: read("pw-current"), next });
+        wipe();
+        await invoke("secure_close");
+        return;
+      }
+
       const outcome = await invoke<{ revealed: boolean; message: string }>("secure_submit", {
         mode: currentMode,
-        password: current,
-        path,
+        password: read("pw-current"),
+        path: null,
       });
-      (document.getElementById("pw-current") as HTMLInputElement).value = "";
-      if (nextInput) nextInput.value = "";
-      if (confirmInput) confirmInput.value = "";
+      wipe();
 
       if (outcome.revealed) {
         // The reveal payload arrives over its own event; keep this window open to display it.
@@ -188,6 +216,7 @@ function renderForm(label: string | null): void {
       }
     } catch (e) {
       error.hidden = false;
+      error.className = "secure-error";
       error.textContent = typeof e === "string" ? e : String(e);
       submit.disabled = false;
     }
@@ -211,10 +240,6 @@ function renderForm(label: string | null): void {
 
 /** The create flow needs a path; the main window passes it in the mode payload. */
 let pendingPath: string | null = null;
-
-async function vaultPath(): Promise<string | null> {
-  return pendingPath;
-}
 
 function renderReveal(payload: RevealPayload): void {
   root.replaceChildren();
