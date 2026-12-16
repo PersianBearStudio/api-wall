@@ -74,7 +74,40 @@ Two defects were found by running the application rather than by tests, both now
 | Backup passphrase | Length check only (≥ 8) | The same offline strength scoring used for the master password should apply |
 | Restore | Creates the vault's default workspace, then archives it if the backup supplied its own | A backup whose first workspace is also named "Default" and is empty could be archived; harmless but imprecise |
 
-## 5. Next milestone
+## 5. Cross-platform release work
 
-M14 completion: produce signed Linux artifacts, add `tauri-plugin-dialog` for file selection,
-implement the Windows clipboard exclusion flags, and add the scheduler for periodic validation.
+The application is now one source tree for Linux, Windows and Android. What changed, and what each
+platform still cannot do, is recorded below so the release notes and the README can stay truthful.
+
+| Change | Reason |
+|---|---|
+| The clipboard backend moved from the X11-only `arboard` crate to Tauri's clipboard plugin | one Rust-side copy path with its TTL clear now serves all three platforms, and the value still never passes through the interface |
+| The secure surface is platform-gated | desktop keeps the separate window; platforms with a single webview receive the same events and render an overlay |
+| Mobile entry point, mobile-aware default vault location, Android configuration overlay | the platform creates the single webview, so the window is declared per platform instead of in code |
+| A full icon set including a Windows `.ico` | the Windows and Linux bundlers require it |
+| A restore flow in the interface | the CLI already had it; the README promises it, so the interface needed it too |
+
+### Verified on Linux, built elsewhere
+
+The release workflow builds real artifacts on native runners: Linux packages on Ubuntu, the
+Windows installer on `windows-latest`, and the Android APK and AAB on an Ubuntu runner with the
+Android SDK and NDK. Nothing that ships as a Windows or Android package is cross-compiled from
+Linux by guesswork.
+
+### Platform-specific gaps, stated plainly
+
+| Platform | Gap | Consequence |
+|---|---|---|
+| Android | Reveal happens in an overlay inside the single application webview | A revealed value reaches the main renderer. Android offers no web-view process isolation to begin with; the desktop builds keep the separate window. Documented in the README rather than presented as equivalent |
+| Android | The APK is signed with a generated development key | It installs and runs, and updates over itself, but it is not suitable for the Play Store, which requires a key the project would have to hold long term |
+| Android | Custom OpenAI-compatible providers are supported by the engine but not exposed in the interface | Only the five built-in providers can be checked, on every platform |
+| Windows | The clipboard-exclusion formats are still not set | A copied key can appear in Windows clipboard history and cloud clipboard. Stated in the README and the release notes |
+| Windows | The installer is unsigned | SmartScreen shows a "Windows protected your PC" prompt. Documented with the exact steps to proceed |
+| All | No native file picker; paths are typed | Functional but unpolished. `tauri-plugin-dialog` is the fix |
+| All | Validation is manual; there is no background scheduler | The adapter layer can fetch usage and quota but the interface does not display them yet |
+
+## 6. Next milestone
+
+Produce signed release artifacts on all three platforms, publish them, and then address the gaps
+above in this order: the Windows clipboard exclusions, the file picker, custom provider profiles in
+the interface, and the validation scheduler.

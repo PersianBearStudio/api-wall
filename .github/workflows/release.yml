@@ -172,7 +172,19 @@ jobs:
             APK="$RUNNER_TEMP/signed.apk"
           fi
           echo "APK_PATH=$APK" >> "$GITHUB_ENV"
-          "$BT/apksigner" verify --print-certs "$APK" || true
+          mkdir -p ../../out
+          # Record the signing certificate and the exact permission set of the shipped APK, so
+          # the claim "it asks for nothing but internet" can be checked rather than believed.
+          {
+            echo "APK: $(basename "$APK")"
+            echo
+            echo "== signing certificate =="
+            "$BT/apksigner" verify --print-certs "$APK" || true
+            echo
+            echo "== permissions =="
+            "$BT/aapt2" dump permissions "$APK" || true
+          } > ../../out/android-apk-inspection.txt
+          cat ../../out/android-apk-inspection.txt
       - name: Collect artifacts
         working-directory: apps/desktop
         run: |

@@ -23,7 +23,7 @@ import {
 } from "./i18n";
 
 type View = "vault" | "providers" | "audit" | "settings";
-type ModalKind = "add" | "edit" | "backup" | "import" | "workspace" | null;
+type ModalKind = "add" | "edit" | "backup" | "import" | "workspace" | "restore" | null;
 
 interface Toast {
   id: number;
@@ -409,10 +409,35 @@ export default function App() {
                 {t("create_vault")}
               </button>
             </div>
+            <div className="field-row" style={{ marginTop: 10 }}>
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={() => setModal("restore")}
+                disabled={busy}
+              >
+                {t("restore_from_backup")}
+              </button>
+            </div>
 
             {env && <p className="note mono">{env.platform} · v{env.version}</p>}
           </div>
         </div>
+        {modal === "restore" && (
+          <RestoreModal
+            t={t}
+            suggestedTarget={`${vaultPath}.restored`}
+            onClose={() => setModal(null)}
+            onRestored={async (next) => {
+              setModal(null);
+              setInfo(next);
+              const cfg = await api.settingsGet();
+              setSettings(cfg);
+              await refresh();
+              await refreshInfo();
+            }}
+            fail={fail}
+          />
+        )}
         {secureLayer}
         <Toasts items={toasts} />
       </div>
@@ -1043,6 +1068,133 @@ function CredentialModal(props: {
           </button>
           <button className="btn btn-primary" onClick={submit} disabled={saving || !label.trim()}>
             {t("save")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function RestoreModal(props: {
+  t: (k: StringKey) => string;
+  suggestedTarget: string;
+  onClose: () => void;
+  onRestored: (info: VaultInfo) => Promise<void>;
+  fail: (e: unknown) => void;
+}) {
+  const [backupPath, setBackupPath] = useState("");
+  const [target, setTarget] = useState(props.suggestedTarget);
+  const [passphrase, setPassphrase] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const run = async () => {
+    setError(null);
+    if (password !== confirm) {
+      setError(props.t("mismatch"));
+      return;
+    }
+    setBusy(true);
+    try {
+      const info = await api.backupRestore(backupPath, target, passphrase, password);
+      props.onRestored(info);
+    } catch (e) {
+      setError(typeof e === "string" ? e : String(e));
+    } finally {
+      setBusy(false);
+      setPassphrase("");
+      setPassword("");
+      setConfirm("");
+    }
+  };
+
+  return (
+    <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && props.onClose()}>
+      <div className="modal" role="dialog" aria-modal="true">
+        <div className="modal-head">
+          <h2>{props.t("restore_from_backup")}</h2>
+          <button className="btn btn-ghost btn-sm" onClick={props.onClose}>
+            {props.t("close")}
+          </button>
+        </div>
+        <p className="note">{props.t("restore_warning")}</p>
+
+        <div className="field">
+          <label htmlFor="rs-backup">{props.t("backup_file")}</label>
+          <input
+            id="rs-backup"
+            className="input mono"
+            value={backupPath}
+            onChange={(e) => setBackupPath(e.target.value)}
+            placeholder="/path/to/apiwall-backup.apiwallbackup"
+            spellCheck={false}
+            autoComplete="off"
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="rs-target">{props.t("new_vault_location")}</label>
+          <input
+            id="rs-target"
+            className="input mono"
+            value={target}
+            onChange={(e) => setTarget(e.target.value)}
+            spellCheck={false}
+            autoComplete="off"
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="rs-pass">{props.t("restore_passphrase")}</label>
+          <input
+            id="rs-pass"
+            className="input"
+            type="password"
+            value={passphrase}
+            onChange={(e) => setPassphrase(e.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </div>
+        <div className="field-row">
+          <div className="field">
+            <label htmlFor="rs-new">{props.t("new_password")}</label>
+            <input
+              id="rs-new"
+              className="input"
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete="new-password"
+              spellCheck={false}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="rs-confirm">{props.t("confirm_password")}</label>
+            <input
+              id="rs-confirm"
+              className="input"
+              type="password"
+              value={confirm}
+              onChange={(e) => setConfirm(e.target.value)}
+              autoComplete="new-password"
+              spellCheck={false}
+            />
+          </div>
+        </div>
+
+        {error && <p className="secure-error">{error}</p>}
+
+        <div className="modal-actions">
+          <button className="btn" onClick={props.onClose}>
+            {props.t("cancel")}
+          </button>
+          <button
+            className="btn btn-primary"
+            onClick={run}
+            disabled={busy || !backupPath || !target || !passphrase || !password}
+          >
+            {props.t("restore")}
           </button>
         </div>
       </div>

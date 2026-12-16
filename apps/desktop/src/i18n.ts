@@ -125,6 +125,12 @@ const strings = {
     auth_required: "Re-authentication is required",
     offline_badge: "Offline",
     danger: "Danger zone",
+    restore_from_backup: "Restore from a backup",
+    backup_file: "Backup file",
+    new_vault_location: "Where the new vault should live",
+    restore_passphrase: "Backup passphrase",
+    restore_warning: "The new vault location must not already exist. Restoring creates a completely new vault with new encryption keys; the old master password is not used and is not needed.",
+    restore_done: "Restored. Unlock with your new master password.",
   },
   fa: {
     app_name: "API Wall",
@@ -247,6 +253,12 @@ const strings = {
     auth_required: "احراز هویت مجدد لازم است",
     offline_badge: "بی‌اتصال",
     danger: "ناحیهٔ خطر",
+    restore_from_backup: "بازیابی از پشتیبان",
+    backup_file: "پروندهٔ پشتیبان",
+    new_vault_location: "محل گاوصندوق تازه",
+    restore_passphrase: "گذرواژهٔ پشتیبان",
+    restore_warning: "محل گاوصندوق تازه نباید از پیش وجود داشته باشد. بازیابی یک گاوصندوق کاملاً تازه با کلیدهای رمزگذاری نو می‌سازد؛ گذرواژهٔ اصلی پیشین استفاده نمی‌شود و لازم هم نیست.",
+    restore_done: "بازیابی شد. با گذرواژهٔ اصلی تازه قفل را باز کنید.",
   },
 } as const;
 

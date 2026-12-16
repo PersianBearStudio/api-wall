@@ -31,14 +31,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: rustfmt
-        run: cargo fmt --all -- --check
-
-      - name: clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      # The Tauri crate's build script embeds the built interface, so the frontend is built
-      # before the Rust tests run.
+      # The interface is built first: the Tauri crate's build script embeds `dist` while
+      # compiling, so clippy and the tests both need it to exist.
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -50,6 +44,12 @@ jobs:
         run: |
           npm ci
           npm run build
+
+      - name: rustfmt
+        run: cargo fmt --all -- --check
+
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test
         run: cargo test --workspace
