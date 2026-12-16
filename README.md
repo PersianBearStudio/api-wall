@@ -684,18 +684,24 @@ decisions in `docs/adr/`.
 
 ## Verification table
 
-This table is updated with each release and records honestly what was **built**, what was
-**tested**, and what was **verified by actually running it**.
+Compiling is not the same as working, so this table separates four things: **built** (an artifact
+exists), **tested** (automated tests pass), **verified** (somebody actually ran it), and
+**published** (it is on the release page). Each release repeats this table with its own results.
 
-| Platform | Artifact | Built | Tested | Verified running | Verified environment |
-|---|---|---|---|---|---|
-| Linux x86-64 | see release page | see release page | see release page | see release page | see release page |
-| Windows x64 | see release page | see release page | see release page | see release page | CI runner (no interactive session) |
-| Android arm64 | see release page | see release page | see release page | see release page | CI emulator |
+| Platform | Artifact | Built on | Automated tests | Verified by running it |
+|---|---|---|---|---|
+| **Linux x86-64** | `api-wall-0.1.0-linux-amd64.deb`, `api-wall-0.1.0-linux-x86_64.AppImage` | GitHub Actions, Ubuntu 22.04 | 138 tests; clippy `-D warnings`; rustfmt; plus a smoke test that starts the built binary and keeps it alive for 30 seconds | **Ubuntu 26.04, packaged DEB.** Created a vault, unlocked it, decrypted a credential, copied it to the clipboard and read the exact value back, confirmed the clipboard cleared itself after 35 seconds, verified the activity chain, and scanned the vault file for the secret and the master password — zero occurrences |
+| **Windows x64** | `api-wall-0.1.0-windows-x64-setup.exe` | GitHub Actions, `windows-latest` | A smoke test starts the built binary and fails if it exits within 25 seconds | **Windows Server 2022 runner.** The application started and stayed running. The runner has no interactive desktop, so the interface could not be clicked through, and the installer was not executed |
+| **Android** | `api-wall-0.1.0-android.apk`, `api-wall-0.1.0-android.aab` | GitHub Actions, Ubuntu 22.04 with NDK 27.2 | Installed on an emulator, launched, and checked alive after 25 seconds; signature and permission set inspected | **Android 11 (API 30), Pixel 5 emulator, x86-64.** `adb install` succeeded, the activity launched, and the process was alive after 25 seconds. The APK declares only `INTERNET` plus an AndroidX internal permission |
 
-The release notes for each version replace the placeholders above with the actual result for that
-version. If a row says "not verified", it means exactly that — the artifact exists, but nobody has
-run it on that platform and you should not assume otherwise.
+What this table does **not** claim:
+
+- Nobody has clicked through the Windows interface. The binary starts; that is all that is proven.
+- Nobody has used the Android build on a physical device; the emulator is an emulator.
+- The macOS build does not exist.
+- No third-party security audit has been performed on any platform.
+
+If a row ever says "not verified", it means exactly that.
 
 ## Licence
 
