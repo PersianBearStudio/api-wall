@@ -1,0 +1,1445 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, onUnlocked } from "./api";
+import type {
+  AuditVerifyView,
+  AuditView,
+  CredentialView,
+  Environment,
+  ImportPreview,
+  ProviderView,
+  Settings,
+  ValidationRun,
+  VaultInfo,
+  WorkspaceView,
+} from "./api";
+import {
+  direction,
+  formatDate,
+  formatTimestamp,
+  translate,
+  type Lang,
+  type StringKey,
+} from "./i18n";
+
+type View = "vault" | "providers" | "audit" | "settings";
+type ModalKind = "add" | "edit" | "backup" | "import" | "workspace" | null;
+
+interface Toast {
+  id: number;
+  text: string;
+  error?: boolean;
+}
+
+const STATUS_KEYS: Record<string, StringKey> = {
+  unvalidated: "status_unvalidated",
+  valid: "status_valid",
+  expiring_soon: "status_expiring_soon",
+  expired: "status_expired",
+  invalid: "status_invalid",
+  revoked: "status_revoked",
+  insufficient_permission: "status_insufficient_permission",
+  rate_limited: "status_rate_limited",
+  unreachable: "status_unreachable",
+  provider_error: "status_provider_error",
+  unknown: "status_unknown",
+};
+
+function statusBadgeClass(status: string): string {
+  switch (status) {
+    case "valid":
+      return "badge badge-ok";
+    case "expiring_soon":
+    case "rate_limited":
+      return "badge badge-warn";
+    case "expired":
+    case "invalid":
+    case "revoked":
+      return "badge badge-danger";
+    case "insufficient_permission":
+      return "badge badge-purple";
+    case "unreachable":
+    case "provider_error":
+      return "badge badge-info";
+    default:
+      return "badge";
+  }
+}
+
+function msToDateInput(ms: number | null): string {
+  if (!ms) return "";
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function dateInputToMs(value: string): number | null {
+  if (!value) return null;
+  const parsed = Date.parse(`${value}T00:00:00`);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+export default function App() {
+  const [env, setEnv] = useState<Environment | null>(null);
+  const [info, setInfo] = useState<VaultInfo | null>(null);
+  const [workspaces, setWorkspaces] = useState<WorkspaceView[]>([]);
+  const [credentials, setCredentials] = useState<CredentialView[]>([]);
+  const [providers, setProviders] = useState<ProviderView[]>([]);
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [wsFilter, setWsFilter] = useState<string | null>(null);
+  const [view, setView] = useState<View>("vault");
+  const [modal, setModal] = useState<ModalKind>(null);
+  const [vaultPath, setVaultPath] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [validating, setValidating] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const toastSeq = useRef(1);
+
+  const lang: Lang = (settings?.language === "fa" ? "fa" : "en") as Lang;
+  const t = useCallback((key: StringKey) => translate(lang, key), [lang]);
+  const dir = direction(lang);
+
+  const notify = useCallback((text: string, error = false) => {
+    const id = toastSeq.current++;
+    setToasts((prev) => [...prev, { id, text, error }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((x) => x.id !== id));
+    }, error ? 7000 : 4000);
+  }, []);
+
+  const fail = useCallback(
+    (e: unknown) => {
+      const message = typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
+      notify(message, true);
+    },
+    [notify],
+  );
+
+  const refresh = useCallback(async () => {
+    const [ws, creds, cfg] = await Promise.all([
+      api.workspaceList(),
+      api.credentialList(wsFilter ?? undefined, query || undefined),
+      api.settingsGet(),
+    ]);
+    setWorkspaces(ws);
+    setCredentials(creds);
+    setSettings(cfg);
+  }, [wsFilter, query]);
+
+  const refreshInfo = useCallback(async () => {
+    const next = await api.vaultInfo();
+    setInfo(next);
+    return next;
+  }, []);
+
+  useEffect(() => {
+    api
+      .environment()
+      .then((e) => {
+        setEnv(e);
+        setVaultPath((current) => current || `${e.default_vault_dir}/apiwall.vault.db`);
+      })
+      .catch(fail);
+  }, [fail]);
+
+  useEffect(() => {
+    let unlistenUnlocked: (() => void) | undefined;
+    onUnlocked(async (next) => {
+        setInfo(next);
+        await refresh();
+        const cfg = await api.settingsGet();
+        setSettings(cfg);
+      })
+      .then((fn) => {
+        unlistenUnlocked = fn;
+      })
+      .catch(fail);
+    return () => {
+      unlistenUnlocked?.();
+    };
+    // Subscribed once: the handler refreshes with the filter state current at unlock time,
+    // which is what the user expects immediately after unlocking.
+  }, []);
+
+  useEffect(() => {
+    if (settings) {
+      document.documentElement.lang = lang;
+      document.documentElement.dir = dir;
+      document.documentElement.dataset.theme = settings.theme === "light" ? "light" : "dark";
+    }
+  }, [settings, lang, dir]);
+
+  useEffect(() => {
+    if (!info || info.locked) return;
+    let cancelled = false;
+    api
+      .providerList()
+      .then((p) => {
+        if (!cancelled) setProviders(p);
+      })
+      .catch(fail);
+    return () => {
+      cancelled = true;
+    };
+  }, [info, fail]);
+
+  const selected = useMemo(
+    () => credentials.find((c) => c.id === selectedId) ?? null,
+    [credentials, selectedId],
+  );
+
+  const openVault = async () => {
+    setBusy(true);
+    try {
+      const next = await api.vaultOpenPath(vaultPath);
+      setInfo(next);
+      const cfg = await api.settingsGet();
+      setSettings(cfg);
+      if (next.locked) {
+        await api.secureBegin("unlock");
+      } else {
+        await refresh();
+      }
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const createVault = async () => {
+    setBusy(true);
+    try {
+      await api.secureBegin("create", vaultPath);
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const lock = async () => {
+    try {
+      await api.vaultLock();
+      setCredentials([]);
+      setWorkspaces([]);
+      setSelectedId(null);
+      setView("vault");
+      await refreshInfo();
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  // The idle timer needs the current lock() without re-registering listeners every render.
+  const lockRef = useRef<() => Promise<void>>(async () => {});
+  lockRef.current = lock;
+
+  useEffect(() => {
+    if (!info || info.locked || !settings) return;
+    const minutes = Math.max(1, settings.auto_lock_minutes);
+    let timer = window.setTimeout(() => void lockRef.current(), minutes * 60_000);
+    const reset = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => void lockRef.current(), minutes * 60_000);
+    };
+    const events: (keyof WindowEventMap)[] = ["mousemove", "keydown", "mousedown", "wheel", "touchstart"];
+    for (const event of events) window.addEventListener(event, reset, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      for (const event of events) window.removeEventListener(event, reset);
+    };
+  }, [info, settings]);
+
+  const unlockAgain = async () => {
+    try {
+      await api.secureBegin("unlock");
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  const copySecret = async (id: string, field: string) => {
+    try {
+      const result = await api.secretCopy(id, field, 30);
+      const at = new Date(result.clears_at).toLocaleTimeString();
+      notify(`${t("copied")} (${at})`);
+      await refreshInfo();
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  const revealSecret = async (id: string, field: string) => {
+    try {
+      await api.secretRevealBegin(id, field);
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  const validate = async (id: string) => {
+    setValidating(id);
+    try {
+      const outcome = await api.credentialValidate(id, false);
+      notify(
+        `${t((STATUS_KEYS[outcome.status] ?? "status_unknown") as StringKey)} — ${outcome.detail}`,
+      );
+      await refresh();
+    } catch (e) {
+      fail(e);
+    } finally {
+      setValidating(null);
+    }
+  };
+
+  const remove = async (id: string) => {
+    if (!window.confirm(t("confirm_purge"))) return;
+    try {
+      await api.credentialDelete(id, true);
+      setSelectedId(null);
+      await refresh();
+      await refreshInfo();
+      notify(t("delete"));
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  // -------- gate screens -------------------------------------------------
+  if (!info) {
+    return (
+      <div className="shell">
+        <div className="gate">
+          <div className="card">
+            <h1>{t("app_name")}</h1>
+            <p className="card-sub">{t("tagline")}</p>
+
+            <div className="field">
+              <label htmlFor="vault-path">{t("vault_path")}</label>
+              <input
+                id="vault-path"
+                className="input mono"
+                value={vaultPath}
+                onChange={(e) => setVaultPath(e.target.value)}
+                spellCheck={false}
+                autoComplete="off"
+              />
+              <span className="field-help">{t("vault_path_hint")}</span>
+            </div>
+
+            <div className="field-row">
+              <button className="btn btn-primary" onClick={openVault} disabled={busy || !vaultPath}>
+                {t("open_vault")}
+              </button>
+              <button className="btn" onClick={createVault} disabled={busy || !vaultPath}>
+                {t("create_vault")}
+              </button>
+            </div>
+
+            {env && <p className="note mono">{env.platform} · v{env.version}</p>}
+          </div>
+        </div>
+        <Toasts items={toasts} />
+      </div>
+    );
+  }
+
+  if (info.locked) {
+    return (
+      <div className="shell">
+        <div className="gate">
+          <div className="card">
+            <h1>{t("locked")}</h1>
+            <p className="card-sub">{t("unlock_prompt")}</p>
+            <p className="note mono">{info.path}</p>
+            <div className="field-row" style={{ marginTop: 18 }}>
+              <button className="btn btn-primary" onClick={unlockAgain}>
+                {t("unlock")}
+              </button>
+            </div>
+          </div>
+        </div>
+        <Toasts items={toasts} />
+      </div>
+    );
+  }
+
+  // -------- main interface ----------------------------------------------
+  return (
+    <div className="shell">
+      <header className="topbar">
+        <div className="brand">
+          <span className="brand-mark" aria-hidden="true" />
+          <span>{t("app_name")}</span>
+        </div>
+        <span className="brand-sub">{t("tagline")}</span>
+        <div className="topbar-spacer" />
+        {settings?.offline_mode && <span className="badge badge-warn">{t("offline_badge")}</span>}
+        <button className="btn btn-ghost btn-sm" onClick={lock}>
+          {t("lock")}
+        </button>
+      </header>
+
+      <div className="body">
+        <aside className="sidebar">
+          <div className="sidebar-head">
+            <input
+              className="search"
+              placeholder={t("search_placeholder")}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          <div className="sidebar-title">{t("workspaces")}</div>
+          <nav className="nav">
+            <button
+              className="nav-item"
+              aria-current={wsFilter === null ? "true" : "false"}
+              onClick={() => {
+                setWsFilter(null);
+                setView("vault");
+              }}
+            >
+              <span className="nav-label">{t("all_workspaces")}</span>
+              <span className="count">{info.credential_count}</span>
+            </button>
+            {workspaces.map((ws) => (
+              <button
+                key={ws.id}
+                className="nav-item"
+                aria-current={wsFilter === ws.id ? "true" : "false"}
+                onClick={() => {
+                  setWsFilter(ws.id);
+                  setView("vault");
+                }}
+              >
+                <span className="nav-label">{ws.name}</span>
+                <span className="count">{ws.credential_count}</span>
+              </button>
+            ))}
+            <button className="nav-item" onClick={() => setModal("workspace")}>
+              <span className="nav-label">+ {t("new_workspace")}</span>
+            </button>
+          </nav>
+          <div className="sidebar-title">{t("settings")}</div>
+          <nav className="nav">
+            <button className="nav-item" aria-current={view === "providers" ? "true" : "false"} onClick={() => setView("providers")}>
+              <span className="nav-label">{t("providers")}</span>
+            </button>
+            <button className="nav-item" aria-current={view === "audit" ? "true" : "false"} onClick={() => setView("audit")}>
+              <span className="nav-label">{t("audit")}</span>
+            </button>
+            <button className="nav-item" aria-current={view === "settings" ? "true" : "false"} onClick={() => setView("settings")}>
+              <span className="nav-label">{t("settings")}</span>
+            </button>
+          </nav>
+          <p className="note" style={{ padding: "0 14px 14px" }}>
+            {/* A bare "3 · 12" is reordered by the bidi algorithm in RTL, so the pair is
+                isolated as left-to-right content. */}
+            <bdi dir="ltr">
+              {info.workspace_count} · {info.credential_count}
+            </bdi>
+          </p>
+        </aside>
+
+        <main className="main">
+          {view === "vault" && (
+            <>
+              <div className="list-head">
+                <strong>{t("credentials")}</strong>
+                <span className="count">{credentials.length}</span>
+                <div className="topbar-spacer" />
+                <button className="btn btn-primary btn-sm" onClick={() => setModal("add")}>
+                  + {t("add_credential")}
+                </button>
+                <button className="btn btn-sm" onClick={() => setModal("import")}>
+                  {t("import_title")}
+                </button>
+              </div>
+              <div className="list">
+                {credentials.length === 0 ? (
+                  <div className="empty">
+                    <h3>{t("no_credentials")}</h3>
+                    <p>{t("no_credentials_hint")}</p>
+                  </div>
+                ) : (
+                  credentials.map((c) => (
+                    <button
+                      key={c.id}
+                      className="row"
+                      aria-current={selectedId === c.id ? "true" : "false"}
+                      onClick={() => setSelectedId(c.id)}
+                    >
+                      <span className={`dot s-${c.status}`} aria-hidden="true" />
+                      <span className="row-main">
+                        <span className="row-title">{c.label}</span>
+                        <span className="row-sub">
+                          <span>{c.provider_name}</span>
+                          {c.environment && <span>· {c.environment}</span>}
+                          {c.expires_at && <span>· {t("expires")}: {formatDate(lang, c.expires_at)}</span>}
+                          {c.tags.map((tag) => (
+                            <span key={tag} className="badge">
+                              {tag}
+                            </span>
+                          ))}
+                        </span>
+                      </span>
+                      <span className={statusBadgeClass(c.status)}>
+                        {t((STATUS_KEYS[c.status] ?? "status_unknown") as StringKey)}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </>
+          )}
+
+          {view === "providers" && (
+            <div className="list">
+              <h2 style={{ fontSize: 17, marginTop: 8 }}>{t("providers")}</h2>
+              <p className="note" style={{ marginBottom: 16 }}>{t("capabilities_note")}</p>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>{t("provider")}</th>
+                    <th>{t("capability")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {providers.map((p) => (
+                    <tr key={p.id}>
+                      <td>
+                        <strong>{p.display_name}</strong>
+                        <div className="mono note">{p.id}</div>
+                      </td>
+                      <td>
+                        <div className="pill-row">
+                          {Object.entries(p.capabilities).map(([key, value]) => {
+                            if (value === "not_exposed") return null;
+                            const label =
+                              value === "supported"
+                                ? t("capability_supported")
+                                : value === "requires_elevated_permission"
+                                  ? t("capability_elevated")
+                                  : t("capability_unknown");
+                            return (
+                              <span
+                                key={key}
+                                className={`badge ${value === "supported" ? "badge-ok" : "badge-warn"}`}
+                                title={label}
+                              >
+                                {key.replace(/_/g, " ")}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {view === "audit" && <AuditPanel t={t} lang={lang} notify={notify} fail={fail} />}
+
+          {view === "settings" && settings && env && (
+            <SettingsPanel
+              t={t}
+              settings={settings}
+              workspaces={workspaces}
+              env={env}
+              notify={notify}
+              fail={fail}
+              onSaved={(next) => setSettings(next)}
+              onBackup={() => setModal("backup")}
+              onChangePassword={() => api.secureBegin("change_password").catch(fail)}
+            />
+          )}
+        </main>
+
+        {view === "vault" && (
+          <aside className="detail">
+            {selected ? (
+              <CredentialDetail
+                t={t}
+                lang={lang}
+                credential={selected}
+                validating={validating === selected.id}
+                revealEnabled={settings?.reveal_enabled ?? false}
+                onCopy={() => copySecret(selected.id, selected.fields[0] ?? "api_key")}
+                onReveal={() => revealSecret(selected.id, selected.fields[0] ?? "api_key")}
+                onValidate={() => validate(selected.id)}
+                onEdit={() => setModal("edit")}
+                onDelete={() => remove(selected.id)}
+              />
+            ) : (
+              <div className="empty">
+                <h3>{t("credentials")}</h3>
+                <p>{t("no_credentials_hint")}</p>
+              </div>
+            )}
+          </aside>
+        )}
+      </div>
+
+      {modal === "add" && (
+        <CredentialModal
+          t={t}
+          lang={lang}
+          providers={providers}
+          workspaces={workspaces}
+          initialWorkspace={wsFilter}
+          onClose={() => setModal(null)}
+          onSaved={async () => {
+            setModal(null);
+            await refresh();
+            await refreshInfo();
+            notify(t("save"));
+          }}
+          fail={fail}
+        />
+      )}
+
+      {modal === "edit" && selected && (
+        <CredentialModal
+          t={t}
+          lang={lang}
+          providers={providers}
+          workspaces={workspaces}
+          existing={selected}
+          onClose={() => setModal(null)}
+          onSaved={async () => {
+            setModal(null);
+            await refresh();
+            notify(t("save"));
+          }}
+          fail={fail}
+        />
+      )}
+
+      {modal === "workspace" && (
+        <WorkspaceModal
+          t={t}
+          onClose={() => setModal(null)}
+          onSaved={async () => {
+            setModal(null);
+            await refresh();
+            await refreshInfo();
+          }}
+          fail={fail}
+        />
+      )}
+
+      {modal === "backup" && env && (
+        <BackupModal
+          t={t}
+          env={env}
+          onClose={() => setModal(null)}
+          notify={notify}
+          fail={fail}
+        />
+      )}
+
+      {modal === "import" && (
+        <ImportModal
+          t={t}
+          workspaces={workspaces}
+          defaultWorkspace={wsFilter}
+          onClose={() => setModal(null)}
+          onImported={async () => {
+            setModal(null);
+            await refresh();
+            await refreshInfo();
+          }}
+          notify={notify}
+          fail={fail}
+        />
+      )}
+
+      <Toasts items={toasts} />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Components
+// ---------------------------------------------------------------------------
+function Toasts({ items }: { items: Toast[] }) {
+  return (
+    <div className="toasts" role="status" aria-live="polite">
+      {items.map((x) => (
+        <div key={x.id} className={`toast ${x.error ? "toast-error" : ""}`}>
+          {x.text}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function CredentialDetail(props: {
+  t: (key: StringKey) => string;
+  lang: Lang;
+  credential: CredentialView;
+  validating: boolean;
+  revealEnabled: boolean;
+  onCopy: () => void;
+  onReveal: () => void;
+  onValidate: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
+  const { t, lang, credential, validating, revealEnabled } = props;
+  return (
+    <>
+      <h2>{credential.label}</h2>
+      <div className="detail-sub">
+        {credential.provider_name}
+        {credential.environment ? ` · ${credential.environment}` : ""}
+      </div>
+
+      <div className="detail-actions">
+        <button className="btn btn-primary btn-sm" onClick={props.onCopy}>
+          {t("copy")}
+        </button>
+        {revealEnabled && (
+          <button className="btn btn-sm" onClick={props.onReveal}>
+            {t("reveal")}
+          </button>
+        )}
+        <button className="btn btn-sm" onClick={props.onValidate} disabled={validating}>
+          {validating ? t("validating") : t("validate")}
+        </button>
+        <button className="btn btn-sm" onClick={props.onEdit}>
+          {t("edit_credential")}
+        </button>
+      </div>
+
+      <dl className="kv">
+        <dt>{t("status")}</dt>
+        <dd>
+          <span className={statusBadgeClass(credential.status)}>
+            {t((STATUS_KEYS[credential.status] ?? "status_unknown") as StringKey)}
+          </span>
+        </dd>
+        <dt>{t("fields")}</dt>
+        <dd className="mono">{credential.fields.join(", ")}</dd>
+        {credential.description && (
+          <>
+            <dt>{t("description")}</dt>
+            <dd>{credential.description}</dd>
+          </>
+        )}
+        {credential.account_identity && (
+          <>
+            <dt>{t("account_identity")}</dt>
+            <dd className="mono">{credential.account_identity}</dd>
+          </>
+        )}
+        <dt>{t("expires")}</dt>
+        <dd>{formatDate(lang, credential.expires_at)}</dd>
+        <dt>{t("last_checked")}</dt>
+        <dd>{formatTimestamp(lang, credential.last_validated_at)}</dd>
+        <dt>{t("usage_count")}</dt>
+        <dd>{credential.usage_count}</dd>
+        <dt>{t("tags")}</dt>
+        <dd>
+          <span className="pill-row">
+            {credential.tags.length === 0 ? "—" : credential.tags.map((x) => <span key={x} className="badge">{x}</span>)}
+          </span>
+        </dd>
+      </dl>
+
+      <div className="section-title">{t("validation_history")}</div>
+      <ValidationHistory t={t} lang={lang} id={credential.id} />
+
+      <div className="section-title" style={{ color: "var(--danger)" }}>
+        {t("danger")}
+      </div>
+      <button className="btn btn-danger btn-sm" onClick={props.onDelete}>
+        {t("purge")}
+      </button>
+      <p className="note" style={{ marginTop: 16 }}>{t("metadata_note")}</p>
+    </>
+  );
+}
+
+function ValidationHistory(props: { t: (k: StringKey) => string; lang: Lang; id: string }) {
+  const [runs, setRuns] = useState<ValidationRun[]>([]);
+  useEffect(() => {
+    api
+      .credentialHistory(props.id)
+      .then(setRuns)
+      .catch(() => setRuns([]));
+  }, [props.id]);
+  if (runs.length === 0) return <p className="note">{props.t("never")}</p>;
+  return (
+    <table className="table">
+      <tbody>
+        {runs.slice(0, 6).map((r, i) => (
+          <tr key={i}>
+            <td className="note">{formatTimestamp(props.lang, r.started_at)}</td>
+            <td>
+              <span className={statusBadgeClass(r.outcome)}>
+                {props.t((STATUS_KEYS[r.outcome] ?? "status_unknown") as StringKey)}
+              </span>
+            </td>
+            <td className="note mono">{r.http_status ?? "—"}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function CredentialModal(props: {
+  t: (k: StringKey) => string;
+  lang: Lang;
+  providers: ProviderView[];
+  workspaces: WorkspaceView[];
+  initialWorkspace?: string | null;
+  existing?: CredentialView;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+  fail: (e: unknown) => void;
+}) {
+  const { t, providers, workspaces, existing } = props;
+  const [workspaceId, setWorkspaceId] = useState(
+    existing?.workspace_id ?? props.initialWorkspace ?? workspaces[0]?.id ?? "",
+  );
+  const [providerId, setProviderId] = useState(existing?.provider_id ?? providers[0]?.id ?? "openai");
+  const [label, setLabel] = useState(existing?.label ?? "");
+  const [description, setDescription] = useState(existing?.description ?? "");
+  const [environment, setEnvironment] = useState(existing?.environment ?? "");
+  const [tags, setTags] = useState((existing?.tags ?? []).join(", "));
+  const [expires, setExpires] = useState(msToDateInput(existing?.expires_at ?? null));
+  const [rotate, setRotate] = useState(String(existing?.rotate_after_days ?? ""));
+  const [fieldName, setFieldName] = useState(existing?.fields[0] ?? "api_key");
+  const [fieldValue, setFieldValue] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const submit = async () => {
+    if (!label.trim()) return;
+    setSaving(true);
+    try {
+      const tagList = tags
+        .split(",")
+        .map((x) => x.trim())
+        .filter(Boolean);
+      if (existing) {
+        await api.credentialUpdate(existing.id, {
+          label,
+          description,
+          environment,
+          expires_at: expires ? dateInputToMs(expires) : null,
+          rotate_after_days: rotate ? Number(rotate) : null,
+          tags: tagList,
+          fields: fieldValue ? [{ name: fieldName, value: fieldValue }] : [],
+        });
+      } else {
+        await api.credentialCreate({
+          workspace_id: workspaceId,
+          provider_id: providerId,
+          kind: "api_key",
+          label,
+          description,
+          environment,
+          expires_at: dateInputToMs(expires),
+          rotate_after_days: rotate ? Number(rotate) : null,
+          tags: tagList,
+          fields: [{ name: fieldName, value: fieldValue }],
+        });
+      }
+      await props.onSaved();
+    } catch (e) {
+      props.fail(e);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && props.onClose()}>
+      <div className="modal" role="dialog" aria-modal="true">
+        <div className="modal-head">
+          <h2>{existing ? t("edit_credential") : t("add_credential")}</h2>
+          <button className="btn btn-ghost btn-sm" onClick={props.onClose}>
+            {t("close")}
+          </button>
+        </div>
+
+        <div className="field">
+          <label htmlFor="cm-label">{t("label")}</label>
+          <input id="cm-label" className="input" value={label} onChange={(e) => setLabel(e.target.value)} autoFocus />
+        </div>
+
+        <div className="field-row">
+          <div className="field">
+            <label htmlFor="cm-provider">{t("provider")}</label>
+            <select
+              id="cm-provider"
+              className="select"
+              value={providerId}
+              onChange={(e) => setProviderId(e.target.value)}
+              disabled={Boolean(existing)}
+            >
+              {providers.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.display_name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="cm-ws">{t("workspaces")}</label>
+            <select
+              id="cm-ws"
+              className="select"
+              value={workspaceId}
+              onChange={(e) => setWorkspaceId(e.target.value)}
+              disabled={Boolean(existing)}
+            >
+              {workspaces.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="field">
+          <label htmlFor="cm-field">{t("field_name")}</label>
+          <div className="field-row">
+            <input
+              id="cm-field"
+              className="input mono"
+              value={fieldName}
+              onChange={(e) => setFieldName(e.target.value)}
+              spellCheck={false}
+              autoComplete="off"
+            />
+            <input
+              className="input mono"
+              type="password"
+              placeholder={existing ? t("leave_blank") : t("field_value")}
+              value={fieldValue}
+              onChange={(e) => setFieldValue(e.target.value)}
+              spellCheck={false}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+            />
+          </div>
+        </div>
+
+        <div className="field">
+          <label htmlFor="cm-desc">{t("description")}</label>
+          <textarea id="cm-desc" className="textarea" value={description} onChange={(e) => setDescription(e.target.value)} />
+        </div>
+
+        <div className="field-row">
+          <div className="field">
+            <label htmlFor="cm-env">{t("environment")}</label>
+            <input id="cm-env" className="input" value={environment} onChange={(e) => setEnvironment(e.target.value)} placeholder="prod" />
+          </div>
+          <div className="field">
+            <label htmlFor="cm-tags">{t("tags")}</label>
+            <input id="cm-tags" className="input" value={tags} onChange={(e) => setTags(e.target.value)} placeholder="prod, ci" />
+          </div>
+        </div>
+
+        <div className="field-row">
+          <div className="field">
+            <label htmlFor="cm-exp">{t("expires")}</label>
+            <input id="cm-exp" className="input" type="date" value={expires} onChange={(e) => setExpires(e.target.value)} />
+          </div>
+          <div className="field">
+            <label htmlFor="cm-rot">{t("rotate_after")}</label>
+            <input id="cm-rot" className="input" type="number" min={0} value={rotate} onChange={(e) => setRotate(e.target.value)} />
+          </div>
+        </div>
+
+        <div className="modal-actions">
+          <button className="btn" onClick={props.onClose}>
+            {t("cancel")}
+          </button>
+          <button className="btn btn-primary" onClick={submit} disabled={saving || !label.trim()}>
+            {t("save")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function WorkspaceModal(props: {
+  t: (k: StringKey) => string;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+  fail: (e: unknown) => void;
+}) {
+  const [name, setName] = useState("");
+  const submit = async () => {
+    if (!name.trim()) return;
+    try {
+      await api.workspaceCreate(name);
+      await props.onSaved();
+    } catch (e) {
+      props.fail(e);
+    }
+  };
+  return (
+    <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && props.onClose()}>
+      <div className="modal" role="dialog" aria-modal="true">
+        <div className="modal-head">
+          <h2>{props.t("new_workspace")}</h2>
+          <button className="btn btn-ghost btn-sm" onClick={props.onClose}>
+            {props.t("close")}
+          </button>
+        </div>
+        <div className="field">
+          <label htmlFor="wm-name">{props.t("workspace_name")}</label>
+          <input id="wm-name" className="input" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+        </div>
+        <div className="modal-actions">
+          <button className="btn" onClick={props.onClose}>
+            {props.t("cancel")}
+          </button>
+          <button className="btn btn-primary" onClick={submit} disabled={!name.trim()}>
+            {props.t("save")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function BackupModal(props: {
+  t: (k: StringKey) => string;
+  env: Environment;
+  onClose: () => void;
+  notify: (text: string) => void;
+  fail: (e: unknown) => void;
+}) {
+  const [path, setPath] = useState(`${props.env.default_vault_dir}/apiwall-backup.apiwallbackup`);
+  const [passphrase, setPassphrase] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const run = async () => {
+    setBusy(true);
+    try {
+      const summary = await api.backupCreate(path, passphrase);
+      props.notify(`${summary.credentials} → ${summary.path} (${summary.bytes} B)`);
+      props.onClose();
+    } catch (e) {
+      props.fail(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && props.onClose()}>
+      <div className="modal" role="dialog" aria-modal="true">
+        <div className="modal-head">
+          <h2>{props.t("backup_create")}</h2>
+          <button className="btn btn-ghost btn-sm" onClick={props.onClose}>
+            {props.t("close")}
+          </button>
+        </div>
+        <div className="field">
+          <label htmlFor="bm-path">{props.t("backup_path")}</label>
+          <input id="bm-path" className="input mono" value={path} onChange={(e) => setPath(e.target.value)} />
+        </div>
+        <div className="field">
+          <label htmlFor="bm-pass">{props.t("backup_passphrase")}</label>
+          <input
+            id="bm-pass"
+            className="input"
+            type="password"
+            value={passphrase}
+            onChange={(e) => setPassphrase(e.target.value)}
+            autoComplete="new-password"
+            spellCheck={false}
+          />
+          <span className="field-help">{props.t("backup_passphrase_help")}</span>
+        </div>
+        <div className="modal-actions">
+          <button className="btn" onClick={props.onClose}>
+            {props.t("cancel")}
+          </button>
+          <button className="btn btn-primary" onClick={run} disabled={busy || passphrase.length < 8}>
+            {props.t("backup_create")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ImportModal(props: {
+  t: (k: StringKey) => string;
+  workspaces: WorkspaceView[];
+  defaultWorkspace: string | null;
+  onClose: () => void;
+  onImported: () => Promise<void>;
+  notify: (text: string) => void;
+  fail: (e: unknown) => void;
+}) {
+  const [path, setPath] = useState("");
+  const [preview, setPreview] = useState<ImportPreview | null>(null);
+  const [workspaceId, setWorkspaceId] = useState(props.defaultWorkspace ?? props.workspaces[0]?.id ?? "");
+  const [busy, setBusy] = useState(false);
+
+  const doPreview = async () => {
+    setBusy(true);
+    try {
+      setPreview(await api.importPreview(path));
+    } catch (e) {
+      props.fail(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const doImport = async () => {
+    setBusy(true);
+    try {
+      const applied = await api.importApply(path, workspaceId);
+      props.notify(`${props.t("imported")}: ${applied.imported}, skipped: ${applied.skipped}`);
+      await props.onImported();
+    } catch (e) {
+      props.fail(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && props.onClose()}>
+      <div className="modal" role="dialog" aria-modal="true">
+        <div className="modal-head">
+          <h2>{props.t("import_title")}</h2>
+          <button className="btn btn-ghost btn-sm" onClick={props.onClose}>
+            {props.t("close")}
+          </button>
+        </div>
+        <div className="field">
+          <label htmlFor="im-path">{props.t("import_file")}</label>
+          <div className="field-row">
+            <input id="im-path" className="input mono" value={path} onChange={(e) => setPath(e.target.value)} placeholder="/path/to/.env" />
+            <button className="btn" onClick={doPreview} disabled={busy || !path}>
+              {props.t("import_preview")}
+            </button>
+          </div>
+          <span className="field-help">.env, .csv, .json</span>
+        </div>
+
+        {preview && (
+          <>
+            <p className="note">{props.t("import_preview_note")}</p>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>{props.t("label")}</th>
+                  <th>{props.t("provider")}</th>
+                  <th>{props.t("fields")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {preview.items.map((item, i) => (
+                  <tr key={i}>
+                    <td>{item.label}</td>
+                    <td>{item.provider_hint ?? "—"}</td>
+                    <td className="mono note">
+                      {item.fields.map((f) => `${f.name}: ${f.masked} (${f.length})`).join(", ")}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="field" style={{ marginTop: 14 }}>
+              <label htmlFor="im-ws">{props.t("workspaces")}</label>
+              <select id="im-ws" className="select" value={workspaceId} onChange={(e) => setWorkspaceId(e.target.value)}>
+                {props.workspaces.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </>
+        )}
+
+        <div className="modal-actions">
+          <button className="btn" onClick={props.onClose}>
+            {props.t("cancel")}
+          </button>
+          <button className="btn btn-primary" onClick={doImport} disabled={busy || !preview || preview.items.length === 0}>
+            {props.t("import_apply")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AuditPanel(props: {
+  t: (k: StringKey) => string;
+  lang: Lang;
+  notify: (text: string) => void;
+  fail: (e: unknown) => void;
+}) {
+  const [events, setEvents] = useState<AuditView[]>([]);
+  const [verification, setVerification] = useState<AuditVerifyView | null>(null);
+
+  const [tick, setTick] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [list, verify] = await Promise.all([api.auditList(200), api.auditVerify()]);
+        if (!cancelled) {
+          setEvents(list);
+          setVerification(verify);
+        }
+      } catch (e) {
+        if (!cancelled) props.fail(e);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [tick]);
+
+  const load = () => setTick((n) => n + 1);
+
+  const exportCheckpoint = async () => {
+    try {
+      const json = await api.auditCheckpoint();
+      await navigator.clipboard.writeText(json);
+      props.notify("checkpoint copied to the clipboard");
+    } catch (e) {
+      props.fail(e);
+    }
+  };
+
+  return (
+    <div className="list">
+      <h2 style={{ fontSize: 17, marginTop: 8 }}>{props.t("audit")}</h2>
+      {verification && (
+        <p
+          className={`badge ${
+            verification.status === "verified"
+              ? "badge-ok"
+              : verification.status === "tampered"
+                ? "badge-danger"
+                : "badge-warn"
+          }`}
+          style={{ marginBottom: 14 }}
+        >
+          {verification.status === "verified"
+            ? props.t("audit_verified")
+            : verification.status === "tampered"
+              ? props.t("audit_tampered")
+              : props.t("audit_truncated")}
+          {" — "}
+          {verification.detail}
+        </p>
+      )}
+      <div className="detail-actions">
+        <button className="btn btn-sm" onClick={load}>
+          {props.t("audit_verify")}
+        </button>
+        <button className="btn btn-sm" onClick={exportCheckpoint}>
+          {props.t("audit_checkpoint")}
+        </button>
+      </div>
+      {events.length === 0 ? (
+        <p className="note">{props.t("audit_empty")}</p>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>{props.t("audit")}</th>
+              <th>{props.t("status")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {events.map((e) => (
+              <tr key={e.seq}>
+                <td className="mono note">{e.seq}</td>
+                <td>
+                  <div className="mono">{e.action}</div>
+                  <div className="note">{formatTimestamp(props.lang, e.ts)}</div>
+                </td>
+                <td>
+                  <span className={e.result === "ok" ? "badge badge-ok" : statusBadgeClass(e.result)}>
+                    {e.result}
+                  </span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+function SettingsPanel(props: {
+  t: (k: StringKey) => string;
+  settings: Settings;
+  workspaces: WorkspaceView[];
+  env: Environment;
+  notify: (text: string) => void;
+  fail: (e: unknown) => void;
+  onSaved: (next: Settings) => void;
+  onBackup: () => void;
+  onChangePassword: () => void;
+}) {
+  const [draft, setDraft] = useState<Settings>(props.settings);
+  const [saving, setSaving] = useState(false);
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const next = await api.settingsSet(draft);
+      props.onSaved(next);
+      props.notify(props.t("save"));
+    } catch (e) {
+      props.fail(e);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const set = <K extends keyof Settings>(key: K, value: Settings[K]) =>
+    setDraft((prev) => ({ ...prev, [key]: value }));
+
+  return (
+    <div className="list">
+      <h2 style={{ fontSize: 17, marginTop: 8 }}>{props.t("settings")}</h2>
+
+      <div className="field-row">
+        <div className="field">
+          <label htmlFor="st-lang">{props.t("language")}</label>
+          <select id="st-lang" className="select" value={draft.language} onChange={(e) => set("language", e.target.value)}>
+            <option value="en">English</option>
+            <option value="fa">فارسی</option>
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor="st-theme">{props.t("theme")}</label>
+          <select id="st-theme" className="select" value={draft.theme} onChange={(e) => set("theme", e.target.value)}>
+            <option value="dark">{props.t("theme_dark")}</option>
+            <option value="light">{props.t("theme_light")}</option>
+          </select>
+        </div>
+      </div>
+
+      <div className="field">
+        <label htmlFor="st-reveal">{props.t("reveal_enabled")}</label>
+        <select
+          id="st-reveal"
+          className="select"
+          value={draft.reveal_enabled ? "on" : "off"}
+          onChange={(e) => set("reveal_enabled", e.target.value === "on")}
+        >
+          <option value="on">on</option>
+          <option value="off">off</option>
+        </select>
+        <span className="field-help">{props.t("reveal_enabled_help")}</span>
+      </div>
+
+      <div className="field">
+        <label htmlFor="st-window">{props.t("reveal_window")}</label>
+        <input
+          id="st-window"
+          className="input"
+          type="number"
+          min={0}
+          max={3600}
+          value={draft.reveal_window_seconds}
+          onChange={(e) => set("reveal_window_seconds", Number(e.target.value))}
+        />
+        <span className="field-help">{props.t("reveal_window_help")}</span>
+      </div>
+
+      <div className="field">
+        <label htmlFor="st-copy">{props.t("reauth_on_copy")}</label>
+        <select
+          id="st-copy"
+          className="select"
+          value={draft.require_reauth_on_copy ? "on" : "off"}
+          onChange={(e) => set("require_reauth_on_copy", e.target.value === "on")}
+        >
+          <option value="off">off</option>
+          <option value="on">on</option>
+        </select>
+      </div>
+
+      <div className="field-row">
+        <div className="field">
+          <label htmlFor="st-lock">{props.t("auto_lock")}</label>
+          <input
+            id="st-lock"
+            className="input"
+            type="number"
+            min={1}
+            max={240}
+            value={draft.auto_lock_minutes}
+            onChange={(e) => set("auto_lock_minutes", Number(e.target.value))}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="st-exp">{props.t("expiry_warning")}</label>
+          <input
+            id="st-exp"
+            className="input"
+            type="number"
+            min={0}
+            max={365}
+            value={draft.expiry_warning_days}
+            onChange={(e) => set("expiry_warning_days", Number(e.target.value))}
+          />
+        </div>
+      </div>
+
+      <div className="field">
+        <label htmlFor="st-offline">{props.t("offline_mode")}</label>
+        <select
+          id="st-offline"
+          className="select"
+          value={draft.offline_mode ? "on" : "off"}
+          onChange={(e) => set("offline_mode", e.target.value === "on")}
+        >
+          <option value="off">off</option>
+          <option value="on">on</option>
+        </select>
+        <span className="field-help">{props.t("offline_mode_help")}</span>
+      </div>
+
+      <div className="detail-actions">
+        <button className="btn btn-primary btn-sm" onClick={save} disabled={saving}>
+          {props.t("save")}
+        </button>
+        <button className="btn btn-sm" onClick={props.onBackup}>
+          {props.t("backup")}
+        </button>
+        <button className="btn btn-sm" onClick={props.onChangePassword}>
+          {props.t("change_password")}
+        </button>
+      </div>
+
+      <p className="note" style={{ marginTop: 18 }}>
+        {props.env.platform} · v{props.env.version}
+      </p>
+    </div>
+  );
+}

@@ -1,0 +1,36 @@
+[package]
+name = "apiwall-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "API Wall desktop application"
+
+[lib]
+name = "apiwall_desktop"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+apiwall-core.workspace = true
+apiwall-app.workspace = true
+apiwall-crypto.workspace = true
+apiwall-providers.workspace = true
+tauri = { version = "2", features = [] }
+serde.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true
+apiwall-storage.workspace = true
+tokio.workspace = true
+arboard.workspace = true
+sha2.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

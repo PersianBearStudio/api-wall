@@ -1,0 +1,20 @@
+[package]
+name = "apiwall-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "apiwall"
+path = "src/main.rs"
+
+[dependencies]
+apiwall-core.workspace = true
+apiwall-app.workspace = true
+apiwall-crypto.workspace = true
+apiwall-providers.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

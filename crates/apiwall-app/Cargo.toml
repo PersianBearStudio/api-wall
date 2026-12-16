@@ -1,0 +1,25 @@
+[package]
+name = "apiwall-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+apiwall-core.workspace = true
+apiwall-crypto.workspace = true
+apiwall-storage.workspace = true
+apiwall-providers.workspace = true
+apiwall-backup.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+sha2.workspace = true
+hex.workspace = true
+rusqlite.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tracing-subscriber.workspace = true
