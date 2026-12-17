@@ -563,6 +563,18 @@ app before you do.
 Install FUSE (`sudo apt install libfuse2`) or use
 `./api-wall-<version>-linux-x86_64.AppImage --appimage-extract-and-run`.
 
+### Clicking the AppImage opens an "AppImageLauncher" window instead of API Wall
+
+Some Linux systems install **AppImageLauncher**, which intercepts every AppImage so it can offer
+to add it to your applications menu. It shows its own dialog and waits for you to answer before
+starting the real application. This is not API Wall misbehaving. Either answer the dialog (once per
+file), or remove AppImageLauncher, or run the AppImage's contents directly:
+
+```bash
+./api-wall-0.1.0-linux-x86_64.AppImage --appimage-extract
+./squashfs-root/AppRun
+```
+
 ### Validate says "Unreachable"
 
 Your computer could not reach the provider. Check your internet connection, and check whether
