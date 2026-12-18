@@ -5,9 +5,13 @@ import react from "@vitejs/plugin-react";
 // page loads, classic scripts run, and `type="module"` is silently ignored. The symptom is a
 // blank window, which is easy to misdiagnose as a React problem. So both entries are built as
 // single classic-script bundles (IIFE), and the HTML is rewritten to match.
+//
+// `apply: "build"` keeps the rewrite out of the dev server, where Vite's own module pipeline
+// must stay intact — rewriting there produces classic scripts that cannot load ES modules.
 const asClassicScript: Plugin = {
   name: "apiwall-classic-script",
   enforce: "post",
+  apply: "build",
   transformIndexHtml(html) {
     return html
       .replace(/<script type="module"([^>]*)><\/script>/g, "<script defer$1></script>")
