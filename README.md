@@ -602,9 +602,9 @@ the clipboard untouched for thirty seconds.
 
 **Is it free?**
 Yes. The full source code is in this repository under the GNU General Public License, version 3
-or (at your option) any later version (SPDX: `GPL-3.0-or-later`). Versions released before 0.2.0
-were published under the MIT licence; see [Licence](#licence) for what that means for copies you
-already have.
+or (at your option) any later version (SPDX: `GPL-3.0-or-later`). Version 0.1.0 was published
+under the MIT licence; its GitHub release and tag have been withdrawn. Copies already obtained
+remain MIT-licensed; see [Licence](#licence).
 
 **Do I need an account?**
 No. There is no account, no sign-up, and no email address.
@@ -702,16 +702,18 @@ decisions in `docs/adr/`.
 Compiling is not the same as working, so this table separates four things: **built** (an artifact
 exists), **tested** (automated tests pass), **verified** (somebody actually ran it), and
 **published** (it is on the release page). Each release repeats this table with its own results;
-the table below records the **v0.1.0** release.
+the table below records the **v0.2.0** release.
 
 | Platform | Artifact | Built on | Automated tests | Verified by running it |
 |---|---|---|---|---|
-| **Linux x86-64** | `api-wall-0.1.0-linux-amd64.deb`, `api-wall-0.1.0-linux-x86_64.AppImage` | GitHub Actions, Ubuntu 22.04 | 138 tests; clippy `-D warnings`; rustfmt; plus a smoke test that starts the built binary and keeps it alive for 30 seconds | **Ubuntu 26.04, packaged DEB.** Created a vault, unlocked it, decrypted a credential, copied it to the clipboard and read the exact value back, confirmed the clipboard cleared itself after 35 seconds, verified the activity chain, and scanned the vault file for the secret and the master password — zero occurrences |
-| **Windows x64** | `api-wall-0.1.0-windows-x64-setup.exe` | GitHub Actions, `windows-latest` | A smoke test starts the built binary and fails if it exits within 25 seconds | **Windows Server 2022 runner.** The application started and stayed running. The runner has no interactive desktop, so the interface could not be clicked through, and the installer was not executed |
-| **Android** | `api-wall-0.1.0-android.apk`, `api-wall-0.1.0-android.aab` | GitHub Actions, Ubuntu 22.04 with NDK 27.2 | Installed on an emulator, launched, and checked alive after 25 seconds; signature and permission set inspected | **Android 11 (API 30), Pixel 5 emulator, x86-64.** `adb install` succeeded, the activity launched, and the process was alive after 25 seconds. The APK declares only `INTERNET` plus an AndroidX internal permission |
+| **Linux x86-64** | `api-wall-0.2.0-linux-amd64.deb`, `api-wall-0.2.0-linux-x86_64.AppImage` | GitHub Actions, Ubuntu 22.04 | 138 tests; clippy `-D warnings`; rustfmt; plus a smoke test that starts the built binary and keeps it alive for 30 seconds | **Startup smoke test.** The built binary started and stayed running for 30 seconds on the runner. The published Linux artifacts were inspected: the DEB declares `Version: 0.2.0`, and both the DEB and AppImage contain `LICENSE` and `THIRD-PARTY-NOTICES.md` byte-identical to the repository files. The interface was not clicked through |
+| **Windows x64** | `api-wall-0.2.0-windows-x64-setup.exe` | GitHub Actions, `windows-latest` | A smoke test starts the built binary and fails if it exits within 25 seconds | **Windows runner.** The application started and stayed running for 25 seconds. The runner has no interactive desktop, so the interface was not clicked through, and the installer was not executed |
+| **Android** | `api-wall-0.2.0-android.apk`, `api-wall-0.2.0-android.aab` | GitHub Actions, Ubuntu 22.04 with NDK 27.2 | Installed on an emulator, launched, and checked alive after 25 seconds; signature and permission set inspected | **Android 11 (API 30), Pixel 5 emulator, x86-64.** `adb install` succeeded, the activity launched, and the process was alive after 25 seconds. The APK declares only `INTERNET` plus an AndroidX internal permission |
 
 What this table does **not** claim:
 
+- The 0.2.0 interface was not clicked through on any platform; for this release the checks shown
+  are startup smoke tests and artifact inspections.
 - Nobody has clicked through the Windows interface. The binary starts; that is all that is proven.
 - Nobody has used the Android build on a physical device; the emulator is an emulator.
 - The macOS build does not exist.
@@ -736,13 +738,16 @@ version published by the Free Software Foundation. API Wall itself is offered un
 
 | Versions | Licence | SPDX |
 |---|---|---|
-| **0.1.0** (released 16 December 2026) | MIT | `MIT` |
+| **0.1.0** (released 16 December 2026; withdrawn from GitHub 18 December 2026) | MIT | `MIT` |
 | **0.2.0 onwards** | GNU GPL v3 or later | `GPL-3.0-or-later` |
 
 The change applies to future versions. **It does not change the licence of copies you already
-have.** If you downloaded 0.1.0, that copy remains MIT-licensed, exactly as it was published, and
-the `v0.1.0` release page and its files are untouched. Conversely, code from 0.2.0 onwards is not
-available under MIT: it is GPL-3.0-or-later.
+have.** Version 0.1.0 was published under the MIT licence, and anyone who obtained a copy then
+still holds it under MIT and may continue to use, modify and distribute that copy under MIT
+terms. The 0.1.0 GitHub release and tag have been withdrawn from this repository, so that
+version is no longer offered for download here; copies may still exist in forks, clones, caches
+and previously downloaded files. Conversely, code from 0.2.0 onwards is not available under MIT:
+it is GPL-3.0-or-later.
 
 The reasoning, the third-party compatibility review and the relicensing authority are recorded in
 [`docs/licensing.md`](docs/licensing.md).

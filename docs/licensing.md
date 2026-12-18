@@ -24,20 +24,23 @@ the same licence and make the corresponding source available. There is no warran
 
 | Versions | Licence | SPDX | Status |
 |---|---|---|---|
-| 0.1.0 — released 16 December 2026 | MIT | `MIT` | Unchanged. See below. |
-| 0.2.0 and later | GNU GPL v3 or later | `GPL-3.0-or-later` | This change |
+| 0.1.0 — released 16 December 2026; withdrawn from GitHub 18 December 2026 | MIT | `MIT` | Copies already obtained remain MIT. See below. |
+| 0.2.0 and later | GNU GPL v3 or later | `GPL-3.0-or-later` | Current release |
 
-### The 0.1.0 release is not retroactively relicensed
+### The 0.1.0 withdrawal is not retroactive relicensing
 
-The `v0.1.0` release `07a0b14` was published under the MIT licence. Relicensing is not
-retroactive:
+Version 0.1.0 (commit `07a0b14`) was published on 16 December 2026 under the MIT licence. On
+18 December 2026 the repository owner withdrew the `v0.1.0` GitHub Release and its assets and
+deleted the `v0.1.0` tag from GitHub. Relicensing is not retroactive, and withdrawing the release
+does not revoke the MIT permission attached to copies that were already obtained:
 
-- The `v0.1.0` tag was not moved, deleted or rewritten.
-- The `v0.1.0` release and all of its assets are untouched.
 - Anyone who obtained 0.1.0 holds it under the MIT licence, and may continue to use, modify and
   distribute **that copy** under MIT terms.
 - API Wall does not claim that previously distributed MIT-licensed copies have become
   GPL-licensed.
+- The withdrawal removes the GitHub Release and tag from public access through this repository.
+  It does not establish that all copies have disappeared: forks, clones, caches and previously
+  downloaded files may still exist, and those copies remain MIT-licensed.
 - Code introduced from 0.2.0 onwards is **not** offered under MIT. It is GPL-3.0-or-later, and
   the MIT permission applies only to the 0.1.0 snapshot (and to any code that is unchanged from
   it, in the form it appears in that snapshot).
@@ -167,7 +170,7 @@ that do not ship a compatible WebKitGTK. Those libraries are under LGPL-2.1-or-l
 compatible licences, which combine with GPL-3.0 without conflict (LGPL-2.1 §3 permits it
 explicitly).
 
-Verification performed on the published `api-wall-0.1.0-linux-x86_64.AppImage`:
+Verification performed on the published `api-wall-0.2.0-linux-x86_64.AppImage`:
 
 - it bundles `libgtk-3`, `libwebkit2gtk-4.1`, `libjavascriptcoregtk-4.1`, `libglib-2.0`,
   `libpango`, `libcairo`, `libatk` and supporting X11 libraries;
@@ -231,11 +234,13 @@ inventory and the verbatim texts. It must be re-run, and its output committed, w
 3. **Ship the notice in the release assets.** The Debian package contains the licence and
    `THIRD-PARTY-NOTICES.md` (verified byte-identical to the repository files). The v0.2.0 release
    attaches `THIRD-PARTY-NOTICES.md` to the GitHub release assets (done manually; the release
-   workflow still only uploads workflow artifacts). The AppImage and Windows bundles are
-   configured to receive both through `bundle.resources`; the AppImage could not be rebuilt
-   locally because of a `linuxdeploy` GTK plugin failure against the local sysroot, and no
-   Windows toolchain is available here, so those two artifacts were not verified locally.
-   Android has no equivalent licence field and was not rebuilt locally.
+   workflow still only uploads workflow artifacts). The AppImage could not be rebuilt locally
+   because of a `linuxdeploy` GTK plugin failure against the local sysroot; the published v0.2.0
+   AppImage from CI was extracted and found to contain both files under `/usr/lib/API Wall/`,
+   byte-identical to the repository copies. The Windows bundle is configured to receive both
+   through `bundle.resources`, but no Windows toolchain is available here and the installer's
+   embedded files were not verified. Android has no equivalent licence field, and licence
+   delivery inside the APK was not verified.
 4. **Git identity.** The repository had no configured `user.name` / `user.email`; commits were
    made with an explicit per-command identity. A repository-local identity for the confirmed
    GitHub account is now configured so future commits are attributable.
