@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version to publish, without the leading v (for example 0.1.0)
+        description: Version to publish, without the leading v (for example 0.2.0)
         required: true
-        default: "0.1.0"
+        default: "0.2.0"
       platforms:
         description: Comma separated platforms to build (linux, windows, android)
         required: true
@@ -88,7 +88,7 @@ jobs:
           set -euo pipefail
           mkdir -p out
           cp smoke-linux.txt out/
-          V="${{ github.event.inputs.version || '0.1.0' }}"
+          V="${{ github.event.inputs.version || '0.2.0' }}"
           cp target/release/bundle/appimage/*.AppImage "out/api-wall-${V}-linux-x86_64.AppImage"
           cp target/release/bundle/deb/*.deb           "out/api-wall-${V}-linux-amd64.deb"
           ls -la out
@@ -147,7 +147,7 @@ jobs:
           set -euo pipefail
           mkdir -p out
           cp smoke-windows.txt out/
-          V="${{ github.event.inputs.version || '0.1.0' }}"
+          V="${{ github.event.inputs.version || '0.2.0' }}"
           find target/release/bundle -name "*.exe" -exec cp {} "out/api-wall-${V}-windows-x64-setup.exe" \;
           ls -la out
       - uses: actions/upload-artifact@v4
@@ -277,7 +277,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out
-          V="${{ github.event.inputs.version || '0.1.0' }}"
+          V="${{ github.event.inputs.version || '0.2.0' }}"
           cp "$APK_PATH" "out/api-wall-${V}-android.apk"
           AAB="$(find apps/desktop/src-tauri/gen/android -name '*.aab' | head -1 || true)"
           if [ -n "$AAB" ]; then

@@ -1674,7 +1674,11 @@ function SettingsPanel(props: {
       </div>
 
       <p className="note" style={{ marginTop: 18 }}>
-        {props.env.platform} · v{props.env.version}
+        {props.env.platform} · v{props.env.version} · {props.t("licence")}: GPL-3.0-or-later
+      </p>
+      <p className="note">
+        Free software under the GNU General Public Licence, version 3 or later. See the
+        LICENSE file in the project repository.
       </p>
     </div>
   );
