@@ -9,8 +9,10 @@
 //! to render them differently.
 
 pub mod adapters;
+pub mod detect;
 pub mod http;
 pub mod registry;
+pub mod services;
 pub mod ssrf;
 
 use apiwall_core::ErrorClass;

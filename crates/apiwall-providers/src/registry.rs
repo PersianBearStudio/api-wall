@@ -6,7 +6,22 @@ use crate::adapters::generic::{CustomProfile, GenericAdapter};
 use crate::adapters::github::GitHub;
 use crate::adapters::nvidia::Nvidia;
 use crate::adapters::openai::OpenAi;
-use crate::{Capabilities, ProviderAdapter};
+use crate::services;
+use crate::{Capabilities, ProviderAdapter, Support};
+
+/// Capabilities for a service API Wall recognises but has no adapter for. Everything is
+/// `Unknown`, not `NotExposed`: "not determined" is the honest answer, because the service
+/// might well expose usage or identity — we simply cannot say.
+pub const UNMANAGED: Capabilities = Capabilities {
+    connectivity: Support::Unknown,
+    credential_validation: Support::Unknown,
+    account_identity: Support::Unknown,
+    usage: Support::Unknown,
+    quota: Support::Unknown,
+    rate_limits: Support::Unknown,
+    billing: Support::Unknown,
+    models_catalog: Support::Unknown,
+};
 
 /// A provider the application knows about before the user adds anything.
 pub struct CatalogEntry {
@@ -73,26 +88,48 @@ pub fn adapter_for(
 }
 
 /// Capabilities for a provider id, without constructing an adapter.
+///
+/// Recognised services without an adapter resolve to `UNMANAGED` rather than `None`: the
+/// absence of an adapter is a fact about API Wall, not about the service, and callers use the
+/// distinction to render "unsupported here" honestly.
 pub fn capabilities_for(provider_id: &str) -> Option<Capabilities> {
     adapter_for(provider_id, None)
         .map(|a| a.capabilities())
         .or_else(|| {
-            if provider_id.starts_with("custom:") {
-                Some(
-                    GenericAdapter::new(CustomProfile {
-                        id: provider_id.to_string(),
-                        display_name: "Custom".into(),
-                        base_url: String::new(),
-                        auth: crate::adapters::generic::ProfileAuth::Bearer,
-                        validation_path: "/v1/models".into(),
-                        docs_url: None,
-                    })
-                    .capabilities(),
-                )
+            if is_known_service(provider_id) {
+                Some(UNMANAGED)
             } else {
                 None
             }
         })
+}
+
+/// Whether the application knows this service identifier at all: a built-in adapter, a
+/// recognised service, or a user-defined profile. Credentials for unknown ids are still
+/// storable (see the application layer); this predicate only answers "is it in the catalogue".
+pub fn is_known_service(provider_id: &str) -> bool {
+    adapter_for(provider_id, None).is_some()
+        || provider_id.starts_with("custom:")
+        || provider_id.starts_with("user:")
+        || services::find(provider_id).is_some()
+}
+
+/// Display name for a service id: the adapter's name, the catalogue's name, or a fallback
+/// derived from the id itself for user-defined services.
+pub fn service_display_name(provider_id: &str) -> Option<String> {
+    if let Some(entry) = catalog().into_iter().find(|e| e.id == provider_id) {
+        return Some(entry.display_name.to_string());
+    }
+    if let Some(s) = services::find(provider_id) {
+        return Some(s.display_name.to_string());
+    }
+    if let Some(rest) = provider_id.strip_prefix("custom:") {
+        return Some(rest.to_string());
+    }
+    if let Some(rest) = provider_id.strip_prefix("user:") {
+        return Some(rest.replace(['-', '_'], " "));
+    }
+    None
 }
 
 #[cfg(test)]
@@ -108,6 +145,33 @@ mod tests {
                 "{required} is missing from the catalogue"
             );
         }
+    }
+
+    #[test]
+    fn recognised_services_are_known_but_unmanaged() {
+        // A recognised service is storable and nameable but has no adapter: capabilities are
+        // "not determined", never invented.
+        assert!(is_known_service("stripe"));
+        assert!(adapter_for("stripe", None).is_none());
+        assert_eq!(capabilities_for("stripe"), Some(UNMANAGED));
+        assert_eq!(service_display_name("stripe").as_deref(), Some("Stripe"));
+        assert!(!is_known_service("totally-unknown-service"));
+        assert_eq!(capabilities_for("totally-unknown-service"), None);
+    }
+
+    #[test]
+    fn user_and_custom_ids_are_storable_names() {
+        assert!(is_known_service("user:acme-corp"));
+        assert_eq!(
+            service_display_name("user:acme-corp").as_deref(),
+            Some("acme corp")
+        );
+        assert!(is_known_service("custom:local-gateway"));
+        assert_eq!(
+            service_display_name("custom:local-gateway").as_deref(),
+            Some("local-gateway")
+        );
+        assert_eq!(service_display_name("not-a-service"), None);
     }
 
     #[test]
