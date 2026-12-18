@@ -106,6 +106,15 @@ impl ProviderAdapter for GenericAdapter {
         ""
     }
 
+    fn base_url(&self, cfg: &AdapterConfig) -> String {
+        // A user-defined service carries its own endpoint: an explicit per-credential URL
+        // wins, then the profile's saved base URL. Without the fallback, a credential created
+        // without its own base_url would target an empty string and be refused by policy.
+        cfg.base_url
+            .clone()
+            .unwrap_or_else(|| self.profile.base_url.clone())
+    }
+
     async fn check_connectivity(
         &self,
         ctx: &AdapterCtx,
