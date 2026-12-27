@@ -4,7 +4,7 @@
 //! re-encrypts is the riskiest kind, so the current schema is expressed as a single idempotent
 //! script and the version is tracked in `meta` as well as in `PRAGMA user_version`.
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 pub const FORMAT_VERSION: u16 = 1;
 
 pub const DDL_V1: &str = r#"
@@ -227,4 +227,55 @@ CREATE TABLE IF NOT EXISTS setting (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (scope, key)
 );
+"#;
+
+/// v2 removes the denormalised `provider` table and the blind index over credential service ids.
+///
+/// The service a credential belongs to is already kept as the encrypted `provider_ref` metadata
+/// field, and the service catalogue is code (`registry`/`services`), so the table was a second
+/// copy that could drift. The MAC column goes with it because nothing filters by it.
+///
+/// SQLite cannot drop a column that an index covers in one statement, so `credential` is
+/// rebuilt. The caller must run this with `foreign_keys` off, outside the transaction, and run
+/// `PRAGMA foreign_key_check` afterwards; `defer_foreign_keys` alone is not enough when a
+/// referenced table is replaced.
+pub const DDL_V2: &str = r#"
+CREATE TABLE credential_v2 (
+  id                 TEXT PRIMARY KEY,
+  workspace_id       TEXT NOT NULL REFERENCES workspace(id) ON DELETE CASCADE,
+  kind               TEXT NOT NULL,
+  fingerprint        BLOB,
+  requires_reauth    TEXT NOT NULL DEFAULT 'inherit',
+  key_generation     INTEGER NOT NULL DEFAULT 1,
+  status             TEXT NOT NULL DEFAULT 'unvalidated',
+  expires_at         INTEGER,
+  rotate_after_days  INTEGER,
+  last_validated_at  INTEGER,
+  last_used_at       INTEGER,
+  usage_count        INTEGER NOT NULL DEFAULT 0,
+  created_at         INTEGER NOT NULL,
+  updated_at         INTEGER NOT NULL,
+  deleted_at         INTEGER
+);
+
+INSERT INTO credential_v2 (
+  id, workspace_id, kind, fingerprint, requires_reauth, key_generation, status,
+  expires_at, rotate_after_days, last_validated_at, last_used_at, usage_count,
+  created_at, updated_at, deleted_at)
+SELECT
+  id, workspace_id, kind, fingerprint, requires_reauth, key_generation, status,
+  expires_at, rotate_after_days, last_validated_at, last_used_at, usage_count,
+  created_at, updated_at, deleted_at
+FROM credential;
+
+DROP INDEX IF EXISTS idx_cred_provider;
+DROP INDEX IF EXISTS idx_cred_ws;
+DROP INDEX IF EXISTS idx_cred_status;
+DROP INDEX IF EXISTS idx_cred_fp;
+DROP TABLE credential;
+ALTER TABLE credential_v2 RENAME TO credential;
+CREATE INDEX IF NOT EXISTS idx_cred_ws ON credential(workspace_id, deleted_at);
+CREATE INDEX IF NOT EXISTS idx_cred_status ON credential(status, expires_at);
+CREATE INDEX IF NOT EXISTS idx_cred_fp ON credential(fingerprint);
+DROP TABLE IF EXISTS provider;
 "#;

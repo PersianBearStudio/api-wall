@@ -623,26 +623,30 @@ export default function App() {
                         <div className="mono note">{p.id}</div>
                       </td>
                       <td>
-                        <div className="pill-row">
-                          {Object.entries(p.capabilities).map(([key, value]) => {
-                            if (value === "not_exposed") return null;
-                            const label =
-                              value === "supported"
-                                ? t("capability_supported")
-                                : value === "requires_elevated_permission"
-                                  ? t("capability_elevated")
-                                  : t("capability_unknown");
-                            return (
-                              <span
-                                key={key}
-                                className={`badge ${value === "supported" ? "badge-ok" : "badge-warn"}`}
-                                title={label}
-                              >
-                                {key.replace(/_/g, " ")}
-                              </span>
-                            );
-                          })}
-                        </div>
+                        {p.capabilities ? (
+                          <div className="pill-row">
+                            {Object.entries(p.capabilities).map(([key, value]) => {
+                              if (value === "not_exposed") return null;
+                              const label =
+                                value === "supported"
+                                  ? t("capability_supported")
+                                  : value === "requires_elevated_permission"
+                                    ? t("capability_elevated")
+                                    : t("capability_unknown");
+                              return (
+                                <span
+                                  key={key}
+                                  className={`badge ${value === "supported" ? "badge-ok" : "badge-warn"}`}
+                                  title={label}
+                                >
+                                  {key.replace(/_/g, " ")}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <span className="note">{t("capability_unknown")}</span>
+                        )}
                       </td>
                     </tr>
                   ))}

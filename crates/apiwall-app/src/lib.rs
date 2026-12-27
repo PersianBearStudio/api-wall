@@ -24,7 +24,7 @@ use apiwall_providers::{
     Support,
 };
 use apiwall_storage::repo::{
-    audit, credential as cred_repo, keymaterial, meta, monitoring, provider, setting, workspace,
+    audit, credential as cred_repo, keymaterial, meta, monitoring, setting, workspace,
 };
 use apiwall_storage::{Db, Sealer};
 use serde::{Deserialize, Serialize};
@@ -204,7 +204,8 @@ pub struct ProviderView {
     pub display_name: String,
     pub is_builtin: bool,
     pub docs_url: Option<String>,
-    pub capabilities: Capabilities,
+    /// Absent when API Wall knows the name but cannot say what its API supports.
+    pub capabilities: Option<Capabilities>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -327,7 +328,6 @@ impl App {
             "settings",
             &serde_json::to_value(&settings).unwrap(),
         )?;
-        seed_providers(&db)?;
         audit::append(
             &db,
             &keyring,
@@ -360,7 +360,6 @@ impl App {
                 supported: 1,
             });
         }
-        seed_providers(&db)?;
         let settings = match setting::get(&db, "app", "settings")? {
             Some(v) => serde_json::from_value::<Settings>(v)
                 .unwrap_or_default()
@@ -698,13 +697,6 @@ impl App {
             apiwall_storage::search::fingerprint_mac(&fp_key, primary.as_bytes()).to_vec();
         let duplicate = cred_repo::find_by_fingerprint(&self.db, &fingerprint)?;
 
-        let provider_mac_key = session
-            .keyring
-            .derive_purpose_key(ws_id, Purpose::SearchToken, b"provider-ref")
-            .map_err(apiwall_storage::sealed::crypto_err)?;
-        let provider_ref_mac =
-            apiwall_storage::search::token_mac(&provider_mac_key, &input.provider_id).to_vec();
-
         cred_repo::insert(
             &self.db,
             &cred_repo::NewCredential {
@@ -712,7 +704,6 @@ impl App {
                 workspace_id: ws_id,
                 kind: &input.kind,
                 fingerprint: Some(fingerprint),
-                provider_ref_mac,
                 expires_at: input.expires_at,
                 rotate_after_days: input.rotate_after_days,
                 requires_reauth: input.requires_reauth.as_deref().unwrap_or("inherit"),
@@ -953,10 +944,7 @@ impl App {
             .flatten()
         };
         let provider_id = get("provider_ref").unwrap_or_else(|| "unknown".into());
-        let provider_name = provider::get(&self.db, &provider_id)
-            .ok()
-            .flatten()
-            .map(|p| p.display_name)
+        let provider_name = registry::service_display_name(&provider_id)
             .unwrap_or_else(|| provider_id.clone());
         let tags: Vec<String> = get("tags")
             .and_then(|t| serde_json::from_str(&t).ok())
@@ -1410,18 +1398,69 @@ impl App {
     }
 
     // -- providers and settings -------------------------------------------
+    /// The catalogue the interface offers: adapters with code, then recognised services without
+    /// one. User-defined profiles live in encrypted settings, so they need a session; without
+    /// one the list is still useful, just builtin-only.
     pub fn list_providers(&self) -> Result<Vec<ProviderView>> {
-        Ok(provider::list(&self.db)?
+        let mut out: Vec<ProviderView> = registry::catalog()
             .into_iter()
-            .map(|p| ProviderView {
-                capabilities: serde_json::from_str(&p.capabilities_json)
-                    .unwrap_or(apiwall_providers::Capabilities::MINIMAL),
-                id: p.id,
-                display_name: p.display_name,
-                is_builtin: p.is_builtin,
-                docs_url: p.docs_url,
+            .map(|entry| ProviderView {
+                id: entry.id.to_string(),
+                display_name: entry.display_name.to_string(),
+                capabilities: Some(entry.capabilities),
+                is_builtin: true,
+                docs_url: Some(entry.docs_url.to_string()),
             })
-            .collect())
+            .collect();
+        for service in apiwall_providers::services::recognized() {
+            if out.iter().any(|p| p.id == service.id) {
+                continue;
+            }
+            out.push(ProviderView {
+                id: service.id.to_string(),
+                display_name: service.display_name.to_string(),
+                capabilities: registry::capabilities_for(service.id),
+                is_builtin: true,
+                docs_url: Some(service.docs_url.to_string()),
+            });
+        }
+        if let Ok(session) = self.session_read() {
+            let sealer = Sealer::new(&session.keyring);
+            for workspace in workspace::list(&self.db)? {
+                let profiles = meta::get_all(
+                    &self.db,
+                    &sealer,
+                    workspace.id,
+                    OwnerKind::Setting,
+                    "profile",
+                )?;
+                for (id, json) in profiles {
+                    if out.iter().any(|p| p.id == id) {
+                        continue;
+                    }
+                    let Ok(profile) =
+                        serde_json::from_str::<apiwall_providers::adapters::generic::CustomProfile>(
+                            &json,
+                        )
+                    else {
+                        continue;
+                    };
+                    out.push(ProviderView {
+                        id: id.clone(),
+                        display_name: profile.display_name,
+                        capabilities: registry::capabilities_for(&id),
+                        is_builtin: false,
+                        docs_url: None,
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| {
+            b.is_builtin
+                .cmp(&a.is_builtin)
+                .then_with(|| a.display_name.cmp(&b.display_name))
+        });
+        Ok(out)
     }
 
     pub fn settings(&self) -> Settings {
@@ -1433,12 +1472,9 @@ impl App {
 
     pub fn update_settings(&self, next: Settings) -> Result<Settings> {
         let normalized = next.normalized();
-        setting::set(
-            &self.db,
-            "app",
-            "settings",
-            &serde_json::to_value(&normalized).unwrap(),
-        )?;
+        let value = serde_json::to_value(&normalized)
+            .map_err(|_| ApiWallError::storage("settings could not be serialised"))?;
+        setting::set(&self.db, "app", "settings", &value)?;
         *self.settings.lock().unwrap_or_else(|e| e.into_inner()) = normalized.clone();
         Ok(normalized)
     }
@@ -1554,25 +1590,6 @@ fn set_expiry(db: &Db, id: Uuid, expires_at: Option<i64>) -> Result<()> {
             rusqlite::params![expires_at, id.to_string()],
         )
         .map_err(|e| ApiWallError::storage(format!("update expiry: {e}")))?;
-    Ok(())
-}
-
-fn seed_providers(db: &Db) -> Result<()> {
-    for entry in registry::catalog() {
-        provider::upsert(
-            db,
-            &provider::ProviderRecord {
-                id: entry.id.to_string(),
-                display_name: entry.display_name.to_string(),
-                adapter_key: entry.adapter_key.to_string(),
-                default_base_url: Some(entry.default_base_url.to_string()),
-                docs_url: Some(entry.docs_url.to_string()),
-                capabilities_json: serde_json::to_string(&entry.capabilities)
-                    .unwrap_or_else(|_| "{}".into()),
-                is_builtin: true,
-            },
-        )?;
-    }
     Ok(())
 }
 

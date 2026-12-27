@@ -656,89 +656,6 @@ pub mod setting {
 }
 
 // ---------------------------------------------------------------------------
-// Provider catalog
-// ---------------------------------------------------------------------------
-pub mod provider {
-    use super::*;
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Debug, Clone, Serialize, Deserialize)]
-    pub struct ProviderRecord {
-        pub id: String,
-        pub display_name: String,
-        pub adapter_key: String,
-        pub default_base_url: Option<String>,
-        pub docs_url: Option<String>,
-        pub capabilities_json: String,
-        pub is_builtin: bool,
-    }
-
-    pub fn upsert(db: &Db, p: &ProviderRecord) -> Result<()> {
-        let guard = db.conn();
-        sql(
-            guard.execute(
-                "INSERT INTO provider(id, display_name, adapter_key, default_base_url, docs_url,
-                     capabilities_json, is_builtin)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT(id) DO UPDATE SET
-                    display_name = excluded.display_name,
-                    adapter_key = excluded.adapter_key,
-                    default_base_url = excluded.default_base_url,
-                    docs_url = excluded.docs_url,
-                    capabilities_json = excluded.capabilities_json,
-                    is_builtin = excluded.is_builtin",
-                params![
-                    p.id,
-                    p.display_name,
-                    p.adapter_key,
-                    p.default_base_url,
-                    p.docs_url,
-                    p.capabilities_json,
-                    p.is_builtin as i64
-                ],
-            ),
-            "upsert provider",
-        )?;
-        Ok(())
-    }
-
-    pub fn list(db: &Db) -> Result<Vec<ProviderRecord>> {
-        let guard = db.conn();
-        let mut stmt = sql(
-            guard.prepare(
-                "SELECT id, display_name, adapter_key, default_base_url, docs_url,
-                        capabilities_json, is_builtin
-                 FROM provider ORDER BY is_builtin DESC, id",
-            ),
-            "prepare provider list",
-        )?;
-        let rows = sql(
-            stmt.query_map([], |r| {
-                Ok(ProviderRecord {
-                    id: r.get(0)?,
-                    display_name: r.get(1)?,
-                    adapter_key: r.get(2)?,
-                    default_base_url: r.get(3)?,
-                    docs_url: r.get(4)?,
-                    capabilities_json: r.get(5)?,
-                    is_builtin: r.get::<_, i64>(6)? != 0,
-                })
-            }),
-            "query providers",
-        )?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(sql(row, "provider row")?);
-        }
-        Ok(out)
-    }
-
-    pub fn get(db: &Db, id: &str) -> Result<Option<ProviderRecord>> {
-        Ok(list(db)?.into_iter().find(|p| p.id == id))
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Credentials and their secret fields
 // ---------------------------------------------------------------------------
 pub mod credential {
@@ -750,7 +667,6 @@ pub mod credential {
         pub workspace_id: Uuid,
         pub kind: String,
         pub fingerprint: Option<Vec<u8>>,
-        pub provider_ref_mac: Vec<u8>,
         pub requires_reauth: String,
         pub key_generation: u32,
         pub status: String,
@@ -779,7 +695,6 @@ pub mod credential {
         pub workspace_id: Uuid,
         pub kind: &'a str,
         pub fingerprint: Option<Vec<u8>>,
-        pub provider_ref_mac: Vec<u8>,
         pub expires_at: Option<i64>,
         pub rotate_after_days: Option<i64>,
         pub requires_reauth: &'a str,
@@ -790,15 +705,14 @@ pub mod credential {
         let guard = db.conn();
         sql(
             guard.execute(
-                "INSERT INTO credential(id, workspace_id, kind, fingerprint, provider_ref_mac,
+                "INSERT INTO credential(id, workspace_id, kind, fingerprint,
                      expires_at, rotate_after_days, requires_reauth, created_at, updated_at, status)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)",
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9)",
                 params![
                     c.id.to_string(),
                     c.workspace_id.to_string(),
                     c.kind,
                     c.fingerprint,
-                    c.provider_ref_mac,
                     c.expires_at,
                     c.rotate_after_days,
                     c.requires_reauth,
@@ -829,22 +743,21 @@ pub mod credential {
             })?,
             kind: r.get(2)?,
             fingerprint: r.get(3)?,
-            provider_ref_mac: r.get(4)?,
-            requires_reauth: r.get(5)?,
-            key_generation: r.get::<_, i64>(6)? as u32,
-            status: r.get(7)?,
-            expires_at: r.get(8)?,
-            rotate_after_days: r.get(9)?,
-            last_validated_at: r.get(10)?,
-            last_used_at: r.get(11)?,
-            usage_count: r.get(12)?,
-            created_at: r.get(13)?,
-            updated_at: r.get(14)?,
-            deleted_at: r.get(15)?,
+            requires_reauth: r.get(4)?,
+            key_generation: r.get::<_, i64>(5)? as u32,
+            status: r.get(6)?,
+            expires_at: r.get(7)?,
+            rotate_after_days: r.get(8)?,
+            last_validated_at: r.get(9)?,
+            last_used_at: r.get(10)?,
+            usage_count: r.get(11)?,
+            created_at: r.get(12)?,
+            updated_at: r.get(13)?,
+            deleted_at: r.get(14)?,
         })
     }
 
-    const COLUMNS: &str = "id, workspace_id, kind, fingerprint, provider_ref_mac,
+    const COLUMNS: &str = "id, workspace_id, kind, fingerprint,
         requires_reauth, key_generation, status, expires_at, rotate_after_days,
         last_validated_at, last_used_at, usage_count, created_at, updated_at, deleted_at";
 
@@ -1697,7 +1610,6 @@ pub mod audit {
 pub use credential::{Credential, CredentialView, NewCredential};
 pub use keymaterial::KeyMaterial;
 pub use monitoring::{UsagePoint, ValidationRun};
-pub use provider::ProviderRecord;
 pub use workspace::Workspace;
 
 /// Marker type so callers can name the sealed representation without importing the module.

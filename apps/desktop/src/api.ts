@@ -110,7 +110,7 @@ export interface ProviderView {
   display_name: string;
   is_builtin: boolean;
   docs_url: string | null;
-  capabilities: Capabilities;
+  capabilities: Capabilities | null;
 }
 
 export interface ValidationOutcomeView {
