@@ -190,6 +190,17 @@ pub fn credential_history(
 }
 
 #[tauri::command]
+pub fn credential_usage(
+    state: State<'_, AppState>,
+    id: String,
+    limit: Option<i64>,
+) -> CmdResult<Vec<apiwall_storage::repo::monitoring::UsagePoint>> {
+    app(&state)?
+        .credential_usage(&id, limit.unwrap_or(25))
+        .map_err(err)
+}
+
+#[tauri::command]
 pub fn provider_list(state: State<'_, AppState>) -> CmdResult<Vec<apiwall_app::ProviderView>> {
     app(&state)?.list_providers().map_err(err)
 }

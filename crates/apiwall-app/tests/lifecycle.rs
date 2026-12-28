@@ -476,3 +476,85 @@ fn a_second_process_cannot_open_the_same_vault() {
         ApiWallError::Conflict(_) | ApiWallError::Storage(_)
     ));
 }
+
+/// The usage panel reads through `credential_usage`, not through raw SQL. This test writes
+/// with the same `record_usage` the validator uses and reads back through the public app
+/// method, so a broken mapping in the middle fails here rather than in the interface.
+#[test]
+fn usage_survives_the_round_trip_through_the_public_api() {
+    let dir = TempDir::new().unwrap();
+    let app = vault(&dir);
+    let id = add_key(&app, "billed", "sk-billed-round-trip");
+    let cred_id: uuid::Uuid = id.parse().unwrap();
+    let now = apiwall_core::now_millis();
+
+    apiwall_storage::repo::monitoring::record_usage(
+        &app.db(),
+        cred_id,
+        &[apiwall_storage::repo::monitoring::UsagePoint {
+            metric: "tokens".into(),
+            value: Some(4_096),
+            unit: Some("tokens".into()),
+            window_start: now,
+            window_end: now + 86_400_000,
+            granularity: "point".into(),
+            source: "deepseek".into(),
+        }],
+        now,
+    )
+    .unwrap();
+
+    let rows = app.credential_usage(&id, 10).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].metric, "tokens");
+    assert_eq!(rows[0].value, Some(4_096), "the number must reach the panel intact");
+    assert_eq!(rows[0].window_start, now);
+}
+
+/// A credential whose provider reports only a ceiling must not look like it reported usage.
+#[test]
+fn a_limit_only_credential_reports_no_usage_number() {
+    let dir = TempDir::new().unwrap();
+    let app = vault(&dir);
+    let id = add_key(&app, "capped", "sk-capped-no-usage");
+    let cred_id: uuid::Uuid = id.parse().unwrap();
+    let now = apiwall_core::now_millis();
+
+    apiwall_storage::repo::monitoring::record_usage(
+        &app.db(),
+        cred_id,
+        &[apiwall_storage::repo::monitoring::UsagePoint {
+            metric: "quota_limit".into(),
+            value: Some(100_000),
+            unit: Some("tokens".into()),
+            window_start: now,
+            window_end: now + 86_400_000,
+            granularity: "point".into(),
+            source: "some-provider".into(),
+        }],
+        now,
+    )
+    .unwrap();
+
+    let rows = app.credential_usage(&id, 10).unwrap();
+    assert!(
+        rows.iter().all(|r| r.metric.ends_with("_limit")),
+        "only the ceiling was stored, so no consumption row may appear"
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].value, Some(100_000));
+}
+
+/// An unknown credential must be reported as missing, not answered with an empty list.
+#[test]
+fn usage_for_an_unknown_credential_is_not_found() {
+    let dir = TempDir::new().unwrap();
+    let app = vault(&dir);
+    add_key(&app, "real", "sk-real-one");
+
+    let err = app
+        .credential_usage(&apiwall_core::new_id().to_string(), 10)
+        .err()
+        .unwrap();
+    assert!(matches!(err, ApiWallError::NotFound));
+}

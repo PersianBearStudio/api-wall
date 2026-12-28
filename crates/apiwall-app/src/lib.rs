@@ -1283,7 +1283,6 @@ impl App {
             status
         };
 
-        let session = self.session_read()?;
         monitoring::record_validation(
             &self.db,
             cred_id,
@@ -1300,6 +1299,50 @@ impl App {
                 scope_hint: scope_hint.clone(),
             },
         )?;
+
+        // Usage/balance snapshot. This is deliberately best-effort: a provider that cannot
+        // answer, or a snapshot that cannot be written, must never turn a successful
+        // validation into a failure. A missing number is honest; a broken validate is not.
+        let usage_outcome = adapter.quota(&ctx, &material, &cfg).await;
+        if let CapabilityResult::Value(quota) = &usage_outcome {
+            let now = apiwall_core::now_millis();
+            let window_end = quota.resets_at.unwrap_or(now);
+            let source = adapter.key().to_string();
+            let mut points = Vec::new();
+            // The main row is the number the user actually wants. When an adapter reports
+            // only a ceiling and no consumption, the main row is omitted instead of being
+            // filled with a zero that would look like "nothing used".
+            if let Some(used) = quota.used {
+                points.push(monitoring::UsagePoint {
+                    metric: quota.metric.clone(),
+                    value: Some(used),
+                    unit: quota.unit.clone(),
+                    window_start: now,
+                    window_end,
+                    granularity: "point".to_string(),
+                    source: source.clone(),
+                });
+            }
+            // The ceiling travels as its own metric so neither number overwrites the other.
+            if let Some(limit) = quota.limit {
+                points.push(monitoring::UsagePoint {
+                    metric: format!("{}_limit", quota.metric),
+                    value: Some(limit),
+                    unit: quota.unit.clone(),
+                    window_start: now,
+                    window_end,
+                    granularity: "point".to_string(),
+                    source,
+                });
+            }
+            if !points.is_empty() {
+                if let Err(e) = monitoring::record_usage(&self.db, cred_id, &points, now) {
+                    tracing::warn!(credential = %cred_id, "usage snapshot was not stored: {e}");
+                }
+            }
+        }
+
+        let session = self.session_read()?;
         cred_repo::set_status(&self.db, cred_id, status, finished)?;
         if let Some(identity) = identity.as_deref() {
             let sealer = Sealer::new(&session.keyring);
@@ -1345,6 +1388,17 @@ impl App {
         limit: i64,
     ) -> Result<Vec<monitoring::ValidationRun>> {
         monitoring::history(&self.db, parse_id(id)?, limit.clamp(1, 200))
+    }
+
+    /// Stored usage/balance points for one credential, newest first.
+    ///
+    /// An empty vector is a meaningful answer: it means no adapter has ever reported a
+    /// number for this credential. The interface distinguishes that from "never checked".
+    pub fn credential_usage(&self, id: &str, limit: i64) -> Result<Vec<monitoring::UsagePoint>> {
+        self.session_read()?;
+        let cred_id = parse_id(id)?;
+        cred_repo::get(&self.db, cred_id)?.ok_or(ApiWallError::NotFound)?;
+        monitoring::usage(&self.db, cred_id, limit.clamp(1, 200))
     }
 
     // -- audit ------------------------------------------------------------

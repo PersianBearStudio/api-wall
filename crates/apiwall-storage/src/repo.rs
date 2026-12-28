@@ -1124,10 +1124,12 @@ pub mod monitoring {
         Ok(out)
     }
 
-    #[derive(Debug, Clone)]
+    #[derive(Debug, Clone, serde::Serialize)]
     pub struct UsagePoint {
         pub metric: String,
-        pub value: i64,
+        /// `None` means the provider answered but gave no number for this metric. It is
+        /// deliberately not zero: a missing reading must not look like "nothing used".
+        pub value: Option<i64>,
         pub unit: Option<String>,
         pub window_start: i64,
         pub window_end: i64,
@@ -1183,7 +1185,7 @@ pub mod monitoring {
             stmt.query_map(params![credential_id.to_string(), limit], |r| {
                 Ok(UsagePoint {
                     metric: r.get(0)?,
-                    value: r.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                    value: r.get(1)?,
                     unit: r.get(2)?,
                     window_start: r.get(3)?,
                     window_end: r.get(4)?,

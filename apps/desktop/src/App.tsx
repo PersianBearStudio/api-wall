@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, onReveal, onSecureClose, onSecureMode, onUnlocked } from "./api";
 import SecureOverlay, { RevealOverlay } from "./SecureOverlay";
+import UsageCard from "./UsageCard";
 import type {
   AuditVerifyView,
   AuditView,
@@ -864,6 +865,8 @@ function CredentialDetail(props: {
           </span>
         </dd>
       </dl>
+
+      <UsageCard t={t} lang={lang} id={credential.id} lastValidatedAt={credential.last_validated_at} />
 
       <div className="section-title">{t("validation_history")}</div>
       <ValidationHistory t={t} lang={lang} id={credential.id} />

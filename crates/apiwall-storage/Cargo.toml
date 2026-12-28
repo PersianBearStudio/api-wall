@@ -21,3 +21,5 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile.workspace = true
+# Tests build real credential rows, and `new_id()` hands back a `uuid::Uuid`.
+uuid.workspace = true

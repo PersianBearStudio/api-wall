@@ -84,6 +84,7 @@ pub fn run() {
             commands::credential_delete,
             commands::credential_validate,
             commands::credential_history,
+            commands::credential_usage,
             commands::secret_copy,
             commands::secret_reveal_begin,
             commands::provider_list,

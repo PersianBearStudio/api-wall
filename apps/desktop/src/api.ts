@@ -139,6 +139,17 @@ export interface ValidationRun {
   scope_hint: string | null;
 }
 
+/** One stored usage or balance reading. `metric` ending in `_limit` is a ceiling, not a usage number. */
+export interface UsagePoint {
+  metric: string;
+  value: number | null;
+  unit: string | null;
+  window_start: number;
+  window_end: number;
+  granularity: string;
+  source: string;
+}
+
 export interface AuditView {
   seq: number;
   ts: number;
@@ -240,6 +251,8 @@ export const api = {
   credentialValidate: (id: string, allowPrivate = false) =>
     invoke<ValidationOutcomeView>("credential_validate", { id, allowPrivate }),
   credentialHistory: (id: string) => invoke<ValidationRun[]>("credential_history", { id }),
+  credentialUsage: (id: string, limit?: number) =>
+    invoke<UsagePoint[]>("credential_usage", { id, limit: limit ?? null }),
 
   secretCopy: (id: string, field: string, ttlSeconds = 30) =>
     invoke<CopyResult>("secret_copy", { id, field, ttlSeconds }),
