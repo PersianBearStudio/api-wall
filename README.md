@@ -185,10 +185,10 @@ There are two formats. Pick one — you do not need both.
 2. Open a terminal in the folder where you downloaded it, and run:
 
 ```bash
-sudo apt install ./api-wall-0.2.0-linux-amd64.deb
+sudo apt install ./api-wall-0.3.0-linux-amd64.deb
 ```
 
-Replace `0.2.0` with the version you downloaded. The `./` at the start matters: it tells `apt` to
+Replace `0.3.0` with the version you downloaded. The `./` at the start matters: it tells `apt` to
 install the file in this folder rather than searching the internet for a package with that name.
 
 3. Start it from your applications menu (**API Wall**), or from a terminal:
@@ -206,13 +206,13 @@ and no administrator password.
 2. Make it executable. In a terminal, in the folder you downloaded it to:
 
 ```bash
-chmod +x api-wall-0.2.0-linux-x86_64.AppImage
+chmod +x api-wall-0.3.0-linux-x86_64.AppImage
 ```
 
 3. Run it:
 
 ```bash
-./api-wall-0.2.0-linux-x86_64.AppImage
+./api-wall-0.3.0-linux-x86_64.AppImage
 ```
 
 If you would like it in your applications menu, use a tool such as **AppImageLauncher**, or create
@@ -230,7 +230,7 @@ sudo apt install libfuse2
 or run the AppImage without FUSE:
 
 ```bash
-./api-wall-0.2.0-linux-x86_64.AppImage --appimage-extract-and-run
+./api-wall-0.3.0-linux-x86_64.AppImage --appimage-extract-and-run
 ```
 
 ### Before the interface appears
@@ -583,7 +583,7 @@ starting the real application. This is not API Wall misbehaving. Either answer t
 file), or remove AppImageLauncher, or run the AppImage's contents directly:
 
 ```bash
-./api-wall-0.2.0-linux-x86_64.AppImage --appimage-extract
+./api-wall-0.3.0-linux-x86_64.AppImage --appimage-extract
 ./squashfs-root/AppRun
 ```
 
