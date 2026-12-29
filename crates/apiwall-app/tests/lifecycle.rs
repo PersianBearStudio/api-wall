@@ -108,6 +108,34 @@ fn credentials_round_trip_and_secrets_stay_out_of_views() {
 }
 
 #[test]
+fn create_credential_refuses_an_unknown_provider() {
+    let dir = TempDir::new().unwrap();
+    let app = vault(&dir);
+    let ws = app.list_workspaces().unwrap()[0].id.clone();
+    let err = app
+        .create_credential(CredentialInput {
+            workspace_id: ws,
+            provider_id: "nonesuch-provider".into(),
+            kind: "api_key".into(),
+            label: "should not exist".into(),
+            description: None,
+            environment: None,
+            expires_at: None,
+            rotate_after_days: None,
+            requires_reauth: None,
+            fields: vec![FieldInput {
+                name: "api_key".into(),
+                value: "sk-never-stored".into(),
+            }],
+            tags: vec![],
+        })
+        .err()
+        .unwrap();
+    assert!(matches!(err, ApiWallError::InvalidInput(_)));
+    assert_eq!(app.list_credentials(None, None).unwrap().len(), 0);
+}
+
+#[test]
 fn duplicate_secrets_are_detected_without_decrypting() {
     let dir = TempDir::new().unwrap();
     let app = vault(&dir);

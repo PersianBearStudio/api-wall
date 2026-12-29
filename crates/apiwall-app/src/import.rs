@@ -112,6 +112,23 @@ pub fn detect(path: &Path) -> Result<Format> {
     }
 }
 
+/// The provider an imported item may be stored under, using one rule for the whole application.
+///
+/// A hint is accepted only when the provider registry would accept it too, so the import path
+/// and `App::create_credential` cannot disagree. `None` means "do not create the credential":
+/// there is no silent default, because a key filed under the wrong service is a credential the
+/// user cannot find there and the wrong service would be handed its secret.
+pub fn resolve_provider(item: &ImportedItem) -> Option<String> {
+    let hint = item.provider_hint.as_deref()?.trim();
+    if hint.is_empty() {
+        return None;
+    }
+    if apiwall_providers::registry::adapter_for(hint, None).is_none() {
+        return None;
+    }
+    Some(hint.to_string())
+}
+
 /// Guess a provider from a variable name such as `OPENAI_API_KEY`.
 fn provider_hint(name: &str) -> Option<String> {
     let lower = name.to_ascii_lowercase();
@@ -319,6 +336,36 @@ mod tests {
         let rendered = serde_json::to_string(&masked).unwrap();
         assert!(!rendered.contains("sk-very-secret-value"));
         assert!(rendered.contains("length"));
+    }
+
+    fn item_with_hint(hint: Option<&str>) -> ImportedItem {
+        ImportedItem {
+            label: "prod-key".into(),
+            fields: vec![("api_key".into(), "sk-value".into())],
+            provider_hint: hint.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn a_known_hint_is_kept() {
+        assert_eq!(
+            resolve_provider(&item_with_hint(Some("deepseek"))),
+            Some("deepseek".to_string())
+        );
+    }
+
+    #[test]
+    fn an_unknown_hint_is_refused_instead_of_becoming_openai() {
+        assert_eq!(resolve_provider(&item_with_hint(Some("nonesuch"))), None);
+        assert_eq!(resolve_provider(&item_with_hint(Some("OPENAI "))), None);
+        assert_eq!(resolve_provider(&item_with_hint(Some("custom:mine"))), None);
+    }
+
+    #[test]
+    fn a_missing_or_empty_hint_is_refused() {
+        assert_eq!(resolve_provider(&item_with_hint(None)), None);
+        assert_eq!(resolve_provider(&item_with_hint(Some("   "))), None);
+        assert_eq!(resolve_provider(&item_with_hint(Some(""))), None);
     }
 
     #[test]

@@ -322,12 +322,9 @@ impl App {
         )?;
 
         let settings = Settings::default();
-        setting::set(
-            &db,
-            "app",
-            "settings",
-            &serde_json::to_value(&settings).unwrap(),
-        )?;
+        let settings_value = serde_json::to_value(&settings)
+            .map_err(|_| ApiWallError::storage("default settings could not be serialised"))?;
+        setting::set(&db, "app", "settings", &settings_value)?;
         audit::append(
             &db,
             &keyring,
@@ -949,7 +946,12 @@ impl App {
         let tags: Vec<String> = get("tags")
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
-        let status = effective_status(row, self.settings.lock().unwrap().expiry_warning_days);
+        let expiry_warning_days = self
+            .settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .expiry_warning_days;
+        let status = effective_status(row, expiry_warning_days);
         Ok(CredentialView {
             id: key.clone(),
             workspace_id: ws.to_string(),

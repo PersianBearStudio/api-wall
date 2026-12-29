@@ -1352,7 +1352,7 @@ function ImportModal(props: {
     setBusy(true);
     try {
       const applied = await api.importApply(path, workspaceId);
-      props.notify(`${props.t("imported")}: ${applied.imported}, skipped: ${applied.skipped}`);
+      props.notify(`${props.t("imported")}: ${applied.imported} · ${props.t("skipped")}: ${applied.skipped}`);
       await props.onImported();
     } catch (e) {
       props.fail(e);

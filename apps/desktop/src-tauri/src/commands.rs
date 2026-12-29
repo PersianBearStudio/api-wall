@@ -383,10 +383,15 @@ pub fn import_apply(
     let mut imported = 0;
     let mut skipped = 0;
     for item in items {
-        let provider = item
-            .provider_hint
-            .clone()
-            .unwrap_or_else(|| "openai".into());
+        let Some(provider) = import::resolve_provider(&item) else {
+            tracing::warn!(
+                item = %item.label,
+                hint = item.provider_hint.as_deref().unwrap_or("none"),
+                "import skipped: no known service to file this key under"
+            );
+            skipped += 1;
+            continue;
+        };
         let input = CredentialInput {
             workspace_id: workspace_id.clone(),
             provider_id: provider,
