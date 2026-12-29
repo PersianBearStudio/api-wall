@@ -125,7 +125,11 @@ fn a_missing_number_is_not_turned_into_zero() {
         .filter(|r| r.metric.ends_with("_limit"))
         .collect();
     assert_eq!(limit_rows.len(), 1);
-    assert_eq!(limit_rows[0].value, Some(500_000), "the ceiling stays a ceiling");
+    assert_eq!(
+        limit_rows[0].value,
+        Some(500_000),
+        "the ceiling stays a ceiling"
+    );
 }
 
 #[test]

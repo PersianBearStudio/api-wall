@@ -20,6 +20,12 @@ pub struct CustomProfile {
     pub validation_path: String,
     #[serde(default)]
     pub docs_url: Option<String>,
+    /// Explicit opt-in required before a profile may target localhost or a private network.
+    #[serde(default)]
+    pub allow_private_network: bool,
+    /// Explicit opt-in for plain-HTTP endpoints such as a gateway on the local machine.
+    #[serde(default)]
+    pub allow_insecure_http: bool,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -46,8 +52,19 @@ impl CustomProfile {
                 if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
                     return Err("the auth header name is not a valid HTTP header".into());
                 }
-                if name.eq_ignore_ascii_case("host") || name.eq_ignore_ascii_case("content-length")
-                {
+                let forbidden = [
+                    "host",
+                    "content-length",
+                    "connection",
+                    "transfer-encoding",
+                    "te",
+                    "upgrade",
+                    "trailer",
+                    "keep-alive",
+                    "proxy-connection",
+                    "proxy-authorization",
+                ];
+                if forbidden.iter().any(|h| name.eq_ignore_ascii_case(h)) {
                     return Err("that header cannot carry a credential".into());
                 }
             }
@@ -60,6 +77,15 @@ impl CustomProfile {
         match &self.auth {
             ProfileAuth::Bearer => AuthScheme::Bearer,
             ProfileAuth::Header(name) => AuthScheme::CustomHeader(name.clone()),
+        }
+    }
+
+    /// The network policy a custom profile is allowed to use. Built-in adapters never get this
+    /// relaxation; only an explicit per-profile opt-in stored inside the encrypted vault does.
+    pub fn network_policy(&self) -> crate::NetworkPolicy {
+        crate::NetworkPolicy {
+            allow_private_network: self.allow_private_network,
+            allow_insecure_http: self.allow_insecure_http,
         }
     }
 }

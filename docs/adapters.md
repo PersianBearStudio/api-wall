@@ -88,10 +88,19 @@ consultation date. Where an adapter declares `RequiresElevatedPermission` the ru
 
 ## 6. Generic OpenAI-compatible profiles
 
-A strictly validated declarative profile: base URL, auth scheme, validation path, models path, and
-rate-limit header names. No script, no plugin, no user code. Native third-party executable plugins
-are out of scope for v1: loading arbitrary code into the process that holds the keys is not a
-boundary any sandbox makes acceptable.
+A strictly validated declarative profile: base URL, auth scheme, validation path, and optional
+docs URL. Profiles live encrypted inside one workspace and are managed from the **Providers**
+page. No script, no plugin, no user code. Native third-party executable plugins are out of scope
+for v1: loading arbitrary code into the process that holds the keys is not a boundary any sandbox
+makes acceptable.
+
+Save-time validation uses the same URL policy as request time (`ssrf::validate_url`): HTTPS,
+hostname only, no userinfo/query/fragment, and standard ports unless the profile opts in. A profile
+on localhost/LAN or plain HTTP carries explicit `allow_private_network` / `allow_insecure_http`
+opt-ins stored with the profile; the opt-in is badged in the interface, audited on save, and is the
+only policy a custom profile uses when validating — the renderer cannot widen it per call. Deleting
+a profile is refused while any credential (including a soft-deleted one) still references it, and
+backups carry profiles with their workspace so a restore keeps custom credentials working.
 
 ## 7. Adapter testing contract
 

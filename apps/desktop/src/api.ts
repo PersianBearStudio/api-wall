@@ -62,6 +62,7 @@ export interface CredentialView {
   last_validated_at: number | null;
   usage_count: number;
   capabilities: Capabilities | null;
+  auto_validate: boolean;
 }
 
 export interface FieldInput {
@@ -91,6 +92,7 @@ export interface CredentialUpdate {
   rotate_after_days?: number | null;
   requires_reauth?: string | null;
   tags?: string[] | null;
+  auto_validate?: boolean | null;
   fields: FieldInput[];
 }
 
@@ -103,6 +105,8 @@ export interface Settings {
   expiry_warning_days: number;
   language: string;
   theme: string;
+  scheduler_enabled: boolean;
+  scheduler_interval_minutes: number;
 }
 
 export interface ProviderView {
@@ -111,7 +115,37 @@ export interface ProviderView {
   is_builtin: boolean;
   docs_url: string | null;
   capabilities: Capabilities | null;
+  workspace_id: string | null;
 }
+
+export interface CustomProfileInput {
+  workspace_id: string;
+  id: string;
+  display_name: string;
+  base_url: string;
+  auth_kind: "bearer" | "header";
+  auth_header: string | null;
+  validation_path: string;
+  docs_url: string | null;
+  allow_private_network: boolean;
+  allow_insecure_http: boolean;
+}
+
+export interface CustomProfileView {
+  workspace_id: string;
+  id: string;
+  display_name: string;
+  base_url: string;
+  auth_kind: "bearer" | "header";
+  auth_header: string | null;
+  validation_path: string;
+  docs_url: string | null;
+  allow_private_network: boolean;
+  allow_insecure_http: boolean;
+  credential_count: number;
+}
+
+export type FilePickerPurpose = "vault" | "backup" | "import";
 
 export interface ValidationOutcomeView {
   status: string;
@@ -248,8 +282,7 @@ export const api = {
     invoke<void>("credential_update", { id, update }),
   credentialDelete: (id: string, purge: boolean) =>
     invoke<void>("credential_delete", { id, purge }),
-  credentialValidate: (id: string, allowPrivate = false) =>
-    invoke<ValidationOutcomeView>("credential_validate", { id, allowPrivate }),
+  credentialValidate: (id: string) => invoke<ValidationOutcomeView>("credential_validate", { id }),
   credentialHistory: (id: string) => invoke<ValidationRun[]>("credential_history", { id }),
   credentialUsage: (id: string, limit?: number) =>
     invoke<UsagePoint[]>("credential_usage", { id, limit: limit ?? null }),
@@ -260,6 +293,17 @@ export const api = {
     invoke<RevealBeginResult>("secret_reveal_begin", { id, field }),
 
   providerList: () => invoke<ProviderView[]>("provider_list"),
+  pickOpenPath: (purpose: FilePickerPurpose) =>
+    invoke<string | null>("pick_open_path", { purpose }),
+  pickSavePath: (purpose: Exclude<FilePickerPurpose, "import">, suggestedName?: string) =>
+    invoke<string | null>("pick_save_path", { purpose, suggestedName: suggestedName ?? null }),
+  customProfileList: () => invoke<CustomProfileView[]>("custom_profile_list"),
+  customProfileCreate: (input: CustomProfileInput) =>
+    invoke<CustomProfileView>("custom_profile_create", { input }),
+  customProfileUpdate: (input: CustomProfileInput) =>
+    invoke<CustomProfileView>("custom_profile_update", { input }),
+  customProfileDelete: (workspaceId: string, id: string) =>
+    invoke<void>("custom_profile_delete", { workspaceId, id }),
 
   auditList: (limit = 100) => invoke<AuditView[]>("audit_list", { limit }),
   auditVerify: () => invoke<AuditVerifyView>("audit_verify"),
@@ -305,6 +349,11 @@ export interface RevealPayload {
   expires_at: number;
 }
 
+export interface ValidationUpdatedPayload {
+  id: string;
+  status: string;
+}
+
 export function onUnlocked(handler: (info: VaultInfo) => void): Promise<UnlistenFn> {
   return listen<VaultInfo>("apiwall:unlocked", (event) => handler(event.payload));
 }
@@ -325,4 +374,13 @@ export function onSecureClose(handler: () => void): Promise<UnlistenFn> {
 
 export function onReveal(handler: (payload: RevealPayload) => void): Promise<UnlistenFn> {
   return listen<RevealPayload>("apiwall:reveal", (event) => handler(event.payload));
+}
+
+/** Fired by the background scheduler after it finishes validating one credential. */
+export function onValidationUpdated(
+  handler: (payload: ValidationUpdatedPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<ValidationUpdatedPayload>("apiwall:validation-updated", (event) =>
+    handler(event.payload),
+  );
 }

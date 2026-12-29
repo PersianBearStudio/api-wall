@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, onReveal, onSecureClose, onSecureMode, onUnlocked } from "./api";
+import { api, onReveal, onSecureClose, onSecureMode, onUnlocked, onValidationUpdated } from "./api";
 import SecureOverlay, { RevealOverlay } from "./SecureOverlay";
 import UsageCard from "./UsageCard";
 import type {
   AuditVerifyView,
   AuditView,
   CredentialView,
+  CustomProfileView,
   Environment,
   ImportPreview,
   ProviderView,
@@ -24,7 +25,7 @@ import {
 } from "./i18n";
 
 type View = "vault" | "providers" | "audit" | "settings";
-type ModalKind = "add" | "edit" | "backup" | "import" | "workspace" | "restore" | null;
+type ModalKind = "add" | "edit" | "backup" | "import" | "workspace" | "restore" | "profile" | null;
 
 interface Toast {
   id: number;
@@ -80,12 +81,23 @@ function dateInputToMs(value: string): number | null {
   return Number.isNaN(parsed) ? null : parsed;
 }
 
+function defaultBackupPath(defaultVaultPath: string): string {
+  return `${defaultVaultPath.replace(/\.db$/i, "")}.apiwallbackup`;
+}
+
+function fileNameOf(path: string): string {
+  return path.split(/[\\/]/).pop() ?? "";
+}
+
 export default function App() {
   const [env, setEnv] = useState<Environment | null>(null);
   const [info, setInfo] = useState<VaultInfo | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceView[]>([]);
   const [credentials, setCredentials] = useState<CredentialView[]>([]);
   const [providers, setProviders] = useState<ProviderView[]>([]);
+  const [customProfiles, setCustomProfiles] = useState<CustomProfileView[]>([]);
+  const [profileEditing, setProfileEditing] = useState<CustomProfileView | null>(null);
+  const [profilesRev, setProfilesRev] = useState(0);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -171,6 +183,20 @@ export default function App() {
     // which is what the user expects immediately after unlocking.
   }, []);
 
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    onValidationUpdated(() => {
+      void refresh().catch(() => undefined);
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => undefined);
+    return () => {
+      unlisten?.();
+    };
+  }, [refresh]);
+
   // The secure surface pushes its state here on platforms with a single webview. On desktop
   // these events are addressed to the separate window and never reach this listener.
   useEffect(() => {
@@ -224,16 +250,17 @@ export default function App() {
   useEffect(() => {
     if (!info || info.locked) return;
     let cancelled = false;
-    api
-      .providerList()
-      .then((p) => {
-        if (!cancelled) setProviders(p);
+    Promise.all([api.providerList(), api.customProfileList()])
+      .then(([p, cp]) => {
+        if (cancelled) return;
+        setProviders(p);
+        setCustomProfiles(cp);
       })
       .catch(fail);
     return () => {
       cancelled = true;
     };
-  }, [info, fail]);
+  }, [info, fail, profilesRev]);
 
   const closeSecure = useCallback(() => {
     setSecureOverlay(null);
@@ -360,7 +387,7 @@ export default function App() {
   const validate = async (id: string) => {
     setValidating(id);
     try {
-      const outcome = await api.credentialValidate(id, false);
+      const outcome = await api.credentialValidate(id);
       notify(
         `${t((STATUS_KEYS[outcome.status] ?? "status_unknown") as StringKey)} — ${outcome.detail}`,
       );
@@ -372,6 +399,15 @@ export default function App() {
     }
   };
 
+  const setAutoValidate = async (id: string, next: boolean) => {
+    try {
+      await api.credentialUpdate(id, { auto_validate: next, fields: [] });
+      await refresh();
+    } catch (e) {
+      fail(e);
+    }
+  };
+
   const remove = async (id: string) => {
     if (!window.confirm(t("confirm_purge"))) return;
     try {
@@ -379,6 +415,18 @@ export default function App() {
       setSelectedId(null);
       await refresh();
       await refreshInfo();
+      setProfilesRev((n) => n + 1);
+      notify(t("delete"));
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  const removeProfile = async (profile: CustomProfileView) => {
+    if (!window.confirm(t("delete_custom_provider_confirm"))) return;
+    try {
+      await api.customProfileDelete(profile.workspace_id, profile.id);
+      setProfilesRev((n) => n + 1);
       notify(t("delete"));
     } catch (e) {
       fail(e);
@@ -399,14 +447,31 @@ export default function App() {
             ) : (
               <div className="field">
                 <label htmlFor="vault-path">{t("vault_path")}</label>
-                <input
-                  id="vault-path"
-                  className="input mono"
-                  value={vaultPath}
-                  onChange={(e) => setVaultPath(e.target.value)}
-                  spellCheck={false}
-                  autoComplete="off"
-                />
+                <div className="field-row">
+                  <input
+                    id="vault-path"
+                    className="input mono"
+                    value={vaultPath}
+                    onChange={(e) => setVaultPath(e.target.value)}
+                    spellCheck={false}
+                    autoComplete="off"
+                  />
+                  <button
+                    className="btn"
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      try {
+                        const picked = await api.pickOpenPath("vault");
+                        if (picked) setVaultPath(picked);
+                      } catch (e) {
+                        fail(e);
+                      }
+                    }}
+                  >
+                    {t("browse")}
+                  </button>
+                </div>
                 <span className="field-help">{t("vault_path_hint")}</span>
               </div>
             )}
@@ -436,6 +501,7 @@ export default function App() {
           <RestoreModal
             t={t}
             suggestedTarget={`${vaultPath}.restored`}
+            canBrowse={Boolean(env && !env.mobile)}
             onClose={() => setModal(null)}
             onRestored={async (next) => {
               setModal(null);
@@ -617,7 +683,7 @@ export default function App() {
                   </tr>
                 </thead>
                 <tbody>
-                  {providers.map((p) => (
+                  {providers.filter((p) => p.is_builtin).map((p) => (
                     <tr key={p.id}>
                       <td>
                         <strong>{p.display_name}</strong>
@@ -653,6 +719,74 @@ export default function App() {
                   ))}
                 </tbody>
               </table>
+
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 28 }}>
+                <h2 style={{ fontSize: 17 }}>{t("custom_providers")}</h2>
+                <button
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setProfileEditing(null);
+                    setModal("profile");
+                  }}
+                >
+                  {t("add_custom_provider")}
+                </button>
+              </div>
+              <p className="note" style={{ marginBottom: 12 }}>{t("custom_providers_note")}</p>
+              {customProfiles.length === 0 ? (
+                <p className="note">{t("no_custom_providers")}</p>
+              ) : (
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>{t("provider")}</th>
+                      <th>{t("custom_provider_workspace")}</th>
+                      <th>{t("base_url")}</th>
+                      <th>{t("credentials")}</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {customProfiles.map((p) => (
+                      <tr key={`${p.workspace_id}:${p.id}`}>
+                        <td>
+                          <strong>{p.display_name}</strong>
+                          {p.allow_private_network && (
+                            <span className="badge badge-warn" style={{ marginInlineStart: 8 }}>
+                              {t("private_network_badge")}
+                            </span>
+                          )}
+                          {p.allow_insecure_http && (
+                            <span className="badge badge-warn" style={{ marginInlineStart: 8 }}>
+                              {t("insecure_http_badge")}
+                            </span>
+                          )}
+                          <div className="mono note">{p.id}</div>
+                        </td>
+                        <td>{workspaces.find((w) => w.id === p.workspace_id)?.name ?? p.workspace_id}</td>
+                        <td className="mono note">{p.base_url}</td>
+                        <td>{p.credential_count}</td>
+                        <td>
+                          <div className="field-row">
+                            <button
+                              className="btn btn-ghost btn-sm"
+                              onClick={() => {
+                                setProfileEditing(p);
+                                setModal("profile");
+                              }}
+                            >
+                              {t("edit")}
+                            </button>
+                            <button className="btn btn-ghost btn-sm" onClick={() => removeProfile(p)}>
+                              {t("delete")}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
             </div>
           )}
 
@@ -685,6 +819,7 @@ export default function App() {
                 onCopy={() => copySecret(selected.id, selected.fields[0] ?? "api_key")}
                 onReveal={() => revealSecret(selected.id, selected.fields[0] ?? "api_key")}
                 onValidate={() => validate(selected.id)}
+                onToggleAutoValidate={(next) => setAutoValidate(selected.id, next)}
                 onEdit={() => setModal("edit")}
                 onDelete={() => remove(selected.id)}
               />
@@ -710,6 +845,7 @@ export default function App() {
             setModal(null);
             await refresh();
             await refreshInfo();
+            setProfilesRev((n) => n + 1);
             notify(t("save"));
           }}
           fail={fail}
@@ -727,6 +863,7 @@ export default function App() {
           onSaved={async () => {
             setModal(null);
             await refresh();
+            setProfilesRev((n) => n + 1);
             notify(t("save"));
           }}
           fail={fail}
@@ -741,6 +878,26 @@ export default function App() {
             setModal(null);
             await refresh();
             await refreshInfo();
+          }}
+          fail={fail}
+        />
+      )}
+
+      {modal === "profile" && (
+        <CustomProfileModal
+          t={t}
+          workspaces={workspaces}
+          initialWorkspace={wsFilter}
+          existing={profileEditing}
+          onClose={() => {
+            setModal(null);
+            setProfileEditing(null);
+          }}
+          onSaved={async () => {
+            setModal(null);
+            setProfileEditing(null);
+            setProfilesRev((n) => n + 1);
+            notify(t("save"));
           }}
           fail={fail}
         />
@@ -761,11 +918,13 @@ export default function App() {
           t={t}
           workspaces={workspaces}
           defaultWorkspace={wsFilter}
+          canBrowse={Boolean(env && !env.mobile)}
           onClose={() => setModal(null)}
           onImported={async () => {
             setModal(null);
             await refresh();
             await refreshInfo();
+            setProfilesRev((n) => n + 1);
           }}
           notify={notify}
           fail={fail}
@@ -802,6 +961,7 @@ function CredentialDetail(props: {
   onCopy: () => void;
   onReveal: () => void;
   onValidate: () => void;
+  onToggleAutoValidate: (next: boolean) => void;
   onEdit: () => void;
   onDelete: () => void;
 }) {
@@ -864,7 +1024,20 @@ function CredentialDetail(props: {
             {credential.tags.length === 0 ? "—" : credential.tags.map((x) => <span key={x} className="badge">{x}</span>)}
           </span>
         </dd>
+        <dt>{t("auto_validate")}</dt>
+        <dd>
+          <select
+            className="select"
+            aria-label={t("auto_validate")}
+            value={credential.auto_validate ? "on" : "off"}
+            onChange={(e) => props.onToggleAutoValidate(e.target.value === "on")}
+          >
+            <option value="on">on</option>
+            <option value="off">off</option>
+          </select>
+        </dd>
       </dl>
+      <p className="note">{t("auto_validate_help")}</p>
 
       <UsageCard t={t} lang={lang} id={credential.id} lastValidatedAt={credential.last_validated_at} />
 
@@ -936,6 +1109,15 @@ function CredentialModal(props: {
   const [fieldValue, setFieldValue] = useState("");
   const [saving, setSaving] = useState(false);
 
+  const availableProviders = useMemo(() => {
+    const inWorkspace = providers.filter((p) => p.is_builtin || p.workspace_id === workspaceId);
+    if (existing && !inWorkspace.some((p) => p.id === existing.provider_id)) {
+      const current = providers.find((p) => p.id === existing.provider_id);
+      if (current) return [current, ...inWorkspace];
+    }
+    return inWorkspace;
+  }, [providers, workspaceId, existing]);
+
   const submit = async () => {
     if (!label.trim()) return;
     setSaving(true);
@@ -1001,7 +1183,7 @@ function CredentialModal(props: {
               onChange={(e) => setProviderId(e.target.value)}
               disabled={Boolean(existing)}
             >
-              {providers.map((p) => (
+              {availableProviders.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.display_name}
                 </option>
@@ -1014,7 +1196,14 @@ function CredentialModal(props: {
               id="cm-ws"
               className="select"
               value={workspaceId}
-              onChange={(e) => setWorkspaceId(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setWorkspaceId(next);
+                const options = providers.filter((p) => p.is_builtin || p.workspace_id === next);
+                if (!options.some((p) => p.id === providerId)) {
+                  setProviderId(options[0]?.id ?? "openai");
+                }
+              }}
               disabled={Boolean(existing)}
             >
               {workspaces.map((w) => (
@@ -1091,9 +1280,241 @@ function CredentialModal(props: {
   );
 }
 
+function slugify(value: string): string {
+  return value
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9.-]+/g, "-")
+    .replace(/^[-.]+|[-.]+$/g, "");
+}
+
+function CustomProfileModal(props: {
+  t: (k: StringKey) => string;
+  workspaces: WorkspaceView[];
+  initialWorkspace?: string | null;
+  existing: CustomProfileView | null;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+  fail: (e: unknown) => void;
+}) {
+  const { t, existing } = props;
+  const [workspaceId, setWorkspaceId] = useState(
+    existing?.workspace_id ?? props.initialWorkspace ?? props.workspaces[0]?.id ?? "",
+  );
+  const [displayName, setDisplayName] = useState(existing?.display_name ?? "");
+  const [slug, setSlug] = useState(existing ? existing.id.replace(/^custom:/, "") : "");
+  const [baseUrl, setBaseUrl] = useState(existing?.base_url ?? "");
+  const [authKind, setAuthKind] = useState<"bearer" | "header">(existing?.auth_kind ?? "bearer");
+  const [authHeader, setAuthHeader] = useState(existing?.auth_header ?? "");
+  const [validationPath, setValidationPath] = useState(existing?.validation_path ?? "/v1/models");
+  const [docsUrl, setDocsUrl] = useState(existing?.docs_url ?? "");
+  const [allowPrivate, setAllowPrivate] = useState(existing?.allow_private_network ?? false);
+  const [allowInsecureHttp, setAllowInsecureHttp] = useState(existing?.allow_insecure_http ?? false);
+  const [saving, setSaving] = useState(false);
+
+  const cleanSlug = existing ? slug.trim() : slugify(slug || displayName);
+  const canSave = Boolean(displayName.trim() && cleanSlug && baseUrl.trim());
+
+  const submit = async () => {
+    if (!canSave) return;
+    if (existing && existing.credential_count > 0 && !window.confirm(t("edit_custom_provider_confirm"))) {
+      return;
+    }
+    setSaving(true);
+    try {
+      const input = {
+        workspace_id: workspaceId,
+        id: `custom:${cleanSlug}`,
+        display_name: displayName.trim(),
+        base_url: baseUrl.trim(),
+        auth_kind: authKind,
+        auth_header: authKind === "header" ? authHeader.trim() : null,
+        validation_path: validationPath.trim(),
+        docs_url: docsUrl.trim() || null,
+        allow_private_network: allowPrivate,
+        allow_insecure_http: allowInsecureHttp,
+      };
+      if (existing) {
+        await api.customProfileUpdate(input);
+      } else {
+        await api.customProfileCreate(input);
+      }
+      await props.onSaved();
+    } catch (e) {
+      props.fail(e);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && props.onClose()}>
+      <div className="modal" role="dialog" aria-modal="true">
+        <div className="modal-head">
+          <h2>{existing ? t("edit_custom_provider") : t("add_custom_provider")}</h2>
+          <button className="btn btn-ghost btn-sm" onClick={props.onClose}>
+            {t("close")}
+          </button>
+        </div>
+
+        <div className="field-row">
+          <div className="field">
+            <label htmlFor="cp-name">{t("custom_provider_name")}</label>
+            <input
+              id="cp-name"
+              className="input"
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              autoFocus
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="cp-ws">{t("custom_provider_workspace")}</label>
+            <select
+              id="cp-ws"
+              className="select"
+              value={workspaceId}
+              onChange={(e) => setWorkspaceId(e.target.value)}
+              disabled={Boolean(existing)}
+            >
+              {props.workspaces.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="field">
+          <label htmlFor="cp-id">{t("custom_provider_id")}</label>
+          <input
+            id="cp-id"
+            className="input mono"
+            value={slug}
+            onChange={(e) => setSlug(existing ? e.target.value : slugify(e.target.value))}
+            placeholder="my-gateway"
+            disabled={Boolean(existing)}
+            spellCheck={false}
+            autoComplete="off"
+          />
+          <span className="field-help">
+            custom:{cleanSlug || "…"} — {t("custom_provider_id_help")}
+          </span>
+          {displayName.trim() && !cleanSlug && (
+            <p className="secure-error">{t("custom_provider_id_required")}</p>
+          )}
+        </div>
+
+        <div className="field">
+          <label htmlFor="cp-url">{t("base_url")}</label>
+          <input
+            id="cp-url"
+            className="input mono"
+            value={baseUrl}
+            onChange={(e) => setBaseUrl(e.target.value)}
+            placeholder="https://api.example.com"
+            spellCheck={false}
+            autoComplete="off"
+          />
+        </div>
+
+        <div className="field-row">
+          <div className="field">
+            <label htmlFor="cp-auth">{t("auth_scheme")}</label>
+            <select
+              id="cp-auth"
+              className="select"
+              value={authKind}
+              onChange={(e) => setAuthKind(e.target.value === "header" ? "header" : "bearer")}
+            >
+              <option value="bearer">{t("auth_bearer")}</option>
+              <option value="header">{t("auth_header")}</option>
+            </select>
+          </div>
+          {authKind === "header" && (
+            <div className="field">
+              <label htmlFor="cp-header">{t("auth_header_name")}</label>
+              <input
+                id="cp-header"
+                className="input mono"
+                value={authHeader}
+                onChange={(e) => setAuthHeader(e.target.value)}
+                placeholder="x-api-key"
+                spellCheck={false}
+                autoComplete="off"
+              />
+            </div>
+          )}
+        </div>
+
+        <div className="field-row">
+          <div className="field">
+            <label htmlFor="cp-path">{t("validation_path")}</label>
+            <input
+              id="cp-path"
+              className="input mono"
+              value={validationPath}
+              onChange={(e) => setValidationPath(e.target.value)}
+              placeholder="/v1/models"
+              spellCheck={false}
+              autoComplete="off"
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="cp-docs">{t("docs_url")}</label>
+            <input
+              id="cp-docs"
+              className="input mono"
+              value={docsUrl}
+              onChange={(e) => setDocsUrl(e.target.value)}
+              spellCheck={false}
+              autoComplete="off"
+            />
+          </div>
+        </div>
+
+        <div className="field">
+          <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <input
+              type="checkbox"
+              checked={allowPrivate}
+              onChange={(e) => setAllowPrivate(e.target.checked)}
+            />
+            {t("allow_private_network")}
+          </label>
+          <span className="field-help">{t("allow_private_network_help")}</span>
+        </div>
+
+        <div className="field">
+          <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <input
+              type="checkbox"
+              checked={allowInsecureHttp}
+              onChange={(e) => setAllowInsecureHttp(e.target.checked)}
+            />
+            {t("allow_insecure_http")}
+          </label>
+          <span className="field-help">{t("allow_insecure_http_help")}</span>
+        </div>
+
+        <div className="modal-actions">
+          <button className="btn" onClick={props.onClose}>
+            {t("cancel")}
+          </button>
+          <button className="btn btn-primary" onClick={submit} disabled={saving || !canSave}>
+            {t("save")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function RestoreModal(props: {
   t: (k: StringKey) => string;
   suggestedTarget: string;
+  canBrowse: boolean;
   onClose: () => void;
   onRestored: (info: VaultInfo) => Promise<void>;
   fail: (e: unknown) => void;
@@ -1139,26 +1560,62 @@ function RestoreModal(props: {
 
         <div className="field">
           <label htmlFor="rs-backup">{props.t("backup_file")}</label>
-          <input
-            id="rs-backup"
-            className="input mono"
-            value={backupPath}
-            onChange={(e) => setBackupPath(e.target.value)}
-            placeholder="/path/to/apiwall-backup.apiwallbackup"
-            spellCheck={false}
-            autoComplete="off"
-          />
+          <div className="field-row">
+            <input
+              id="rs-backup"
+              className="input mono"
+              value={backupPath}
+              onChange={(e) => setBackupPath(e.target.value)}
+              placeholder="/path/to/apiwall-backup.apiwallbackup"
+              spellCheck={false}
+              autoComplete="off"
+            />
+            {props.canBrowse && (
+              <button
+                className="btn"
+                type="button"
+                onClick={async () => {
+                  try {
+                    const picked = await api.pickOpenPath("backup");
+                    if (picked) setBackupPath(picked);
+                  } catch (e) {
+                    props.fail(e);
+                  }
+                }}
+              >
+                {props.t("browse")}
+              </button>
+            )}
+          </div>
         </div>
         <div className="field">
           <label htmlFor="rs-target">{props.t("new_vault_location")}</label>
-          <input
-            id="rs-target"
-            className="input mono"
-            value={target}
-            onChange={(e) => setTarget(e.target.value)}
-            spellCheck={false}
-            autoComplete="off"
-          />
+          <div className="field-row">
+            <input
+              id="rs-target"
+              className="input mono"
+              value={target}
+              onChange={(e) => setTarget(e.target.value)}
+              spellCheck={false}
+              autoComplete="off"
+            />
+            {props.canBrowse && (
+              <button
+                className="btn"
+                type="button"
+                onClick={async () => {
+                  try {
+                    const picked = await api.pickSavePath("vault", "restored.apiwall.vault.db");
+                    if (picked) setTarget(picked);
+                  } catch (e) {
+                    props.fail(e);
+                  }
+                }}
+              >
+                {props.t("choose_location")}
+              </button>
+            )}
+          </div>
         </div>
         <div className="field">
           <label htmlFor="rs-pass">{props.t("restore_passphrase")}</label>
@@ -1267,7 +1724,7 @@ function BackupModal(props: {
   notify: (text: string) => void;
   fail: (e: unknown) => void;
 }) {
-  const [path, setPath] = useState(`${props.env.default_vault_path}.backup`);
+  const [path, setPath] = useState(defaultBackupPath(props.env.default_vault_path));
   const [passphrase, setPassphrase] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -1295,7 +1752,28 @@ function BackupModal(props: {
         </div>
         <div className="field">
           <label htmlFor="bm-path">{props.t("backup_path")}</label>
-          <input id="bm-path" className="input mono" value={path} onChange={(e) => setPath(e.target.value)} />
+          <div className="field-row">
+            <input id="bm-path" className="input mono" value={path} onChange={(e) => setPath(e.target.value)} />
+            {!props.env.mobile && (
+              <button
+                className="btn"
+                type="button"
+                onClick={async () => {
+                  try {
+                    const picked = await api.pickSavePath(
+                      "backup",
+                      fileNameOf(path) || "apiwall-backup.apiwallbackup",
+                    );
+                    if (picked) setPath(picked);
+                  } catch (e) {
+                    props.fail(e);
+                  }
+                }}
+              >
+                {props.t("choose_location")}
+              </button>
+            )}
+          </div>
         </div>
         <div className="field">
           <label htmlFor="bm-pass">{props.t("backup_passphrase")}</label>
@@ -1327,6 +1805,7 @@ function ImportModal(props: {
   t: (k: StringKey) => string;
   workspaces: WorkspaceView[];
   defaultWorkspace: string | null;
+  canBrowse: boolean;
   onClose: () => void;
   onImported: () => Promise<void>;
   notify: (text: string) => void;
@@ -1374,6 +1853,22 @@ function ImportModal(props: {
           <label htmlFor="im-path">{props.t("import_file")}</label>
           <div className="field-row">
             <input id="im-path" className="input mono" value={path} onChange={(e) => setPath(e.target.value)} placeholder="/path/to/.env" />
+            {props.canBrowse && (
+              <button
+                className="btn"
+                type="button"
+                onClick={async () => {
+                  try {
+                    const picked = await api.pickOpenPath("import");
+                    if (picked) setPath(picked);
+                  } catch (e) {
+                    props.fail(e);
+                  }
+                }}
+              >
+                {props.t("browse")}
+              </button>
+            )}
             <button className="btn" onClick={doPreview} disabled={busy || !path}>
               {props.t("import_preview")}
             </button>
@@ -1667,6 +2162,35 @@ function SettingsPanel(props: {
         </select>
         <span className="field-help">{props.t("offline_mode_help")}</span>
       </div>
+
+      <div className="field">
+        <label htmlFor="st-scheduler">{props.t("scheduler_enabled")}</label>
+        <select
+          id="st-scheduler"
+          className="select"
+          value={draft.scheduler_enabled ? "on" : "off"}
+          onChange={(e) => set("scheduler_enabled", e.target.value === "on")}
+        >
+          <option value="off">off</option>
+          <option value="on">on</option>
+        </select>
+        <span className="field-help">{props.t("scheduler_help")}</span>
+      </div>
+
+      {draft.scheduler_enabled && (
+        <div className="field">
+          <label htmlFor="st-scheduler-interval">{props.t("scheduler_interval")}</label>
+          <input
+            id="st-scheduler-interval"
+            className="input"
+            type="number"
+            min={5}
+            max={1440}
+            value={draft.scheduler_interval_minutes}
+            onChange={(e) => set("scheduler_interval_minutes", Number(e.target.value))}
+          />
+        </div>
+      )}
 
       <div className="detail-actions">
         <button className="btn btn-primary btn-sm" onClick={save} disabled={saving}>

@@ -98,6 +98,7 @@ pub fn vault_lock(state: State<'_, AppState>, app_handle: AppHandle) -> CmdResul
         app.lock();
     }
     secure::hide(&app_handle);
+    crate::scheduler::wake(&app_handle);
     Ok(())
 }
 
@@ -148,37 +149,54 @@ pub fn credential_get(
 }
 
 #[tauri::command]
-pub fn credential_create(state: State<'_, AppState>, input: CredentialInput) -> CmdResult<String> {
-    app(&state)?.create_credential(input).map_err(err)
+pub fn credential_create(
+    state: State<'_, AppState>,
+    app_handle: AppHandle,
+    input: CredentialInput,
+) -> CmdResult<String> {
+    let id = app(&state)?.create_credential(input).map_err(err)?;
+    crate::scheduler::wake(&app_handle);
+    Ok(id)
 }
 
 #[tauri::command]
 pub fn credential_update(
     state: State<'_, AppState>,
+    app_handle: AppHandle,
     id: String,
     update: CredentialUpdate,
 ) -> CmdResult<()> {
-    app(&state)?.update_credential(&id, update).map_err(err)
+    app(&state)?.update_credential(&id, update).map_err(err)?;
+    crate::scheduler::wake(&app_handle);
+    Ok(())
 }
 
 #[tauri::command]
-pub fn credential_delete(state: State<'_, AppState>, id: String, purge: bool) -> CmdResult<()> {
-    app(&state)?.delete_credential(&id, purge).map_err(err)
+pub fn credential_delete(
+    state: State<'_, AppState>,
+    app_handle: AppHandle,
+    id: String,
+    purge: bool,
+) -> CmdResult<()> {
+    app(&state)?.delete_credential(&id, purge).map_err(err)?;
+    crate::scheduler::wake(&app_handle);
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn credential_validate(
     state: State<'_, AppState>,
+    app_handle: AppHandle,
     id: String,
-    allow_private: Option<bool>,
 ) -> CmdResult<ValidationOutcomeView> {
     let app = app(&state)?;
-    let policy = NetworkPolicy {
-        allow_private_network: allow_private.unwrap_or(false),
-        allow_insecure_http: allow_private.unwrap_or(false),
-    };
+    // Custom profiles carry their own stored network opt-in; the interface cannot widen the
+    // policy of a built-in adapter.
+    let policy = NetworkPolicy::default();
     // `Arc<App>` keeps the vault alive across the await without holding a lock.
-    app.validate_credential(&id, policy).await.map_err(err)
+    let result = app.validate_credential(&id, policy).await.map_err(err);
+    crate::scheduler::wake(&app_handle);
+    result
 }
 
 #[tauri::command]
@@ -203,6 +221,40 @@ pub fn credential_usage(
 #[tauri::command]
 pub fn provider_list(state: State<'_, AppState>) -> CmdResult<Vec<apiwall_app::ProviderView>> {
     app(&state)?.list_providers().map_err(err)
+}
+
+#[tauri::command]
+pub fn custom_profile_list(
+    state: State<'_, AppState>,
+) -> CmdResult<Vec<apiwall_app::CustomProfileView>> {
+    app(&state)?.list_custom_profiles().map_err(err)
+}
+
+#[tauri::command]
+pub fn custom_profile_create(
+    state: State<'_, AppState>,
+    input: apiwall_app::CustomProfileInput,
+) -> CmdResult<apiwall_app::CustomProfileView> {
+    app(&state)?.create_custom_profile(input).map_err(err)
+}
+
+#[tauri::command]
+pub fn custom_profile_update(
+    state: State<'_, AppState>,
+    input: apiwall_app::CustomProfileInput,
+) -> CmdResult<apiwall_app::CustomProfileView> {
+    app(&state)?.update_custom_profile(input).map_err(err)
+}
+
+#[tauri::command]
+pub fn custom_profile_delete(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    id: String,
+) -> CmdResult<()> {
+    app(&state)?
+        .delete_custom_profile(&workspace_id, &id)
+        .map_err(err)
 }
 
 // -- secrets ---------------------------------------------------------------
@@ -321,8 +373,14 @@ pub fn settings_get(state: State<'_, AppState>) -> CmdResult<Settings> {
 }
 
 #[tauri::command]
-pub fn settings_set(state: State<'_, AppState>, settings: Settings) -> CmdResult<Settings> {
-    app(&state)?.update_settings(settings).map_err(err)
+pub fn settings_set(
+    state: State<'_, AppState>,
+    app_handle: AppHandle,
+    settings: Settings,
+) -> CmdResult<Settings> {
+    let saved = app(&state)?.update_settings(settings).map_err(err)?;
+    crate::scheduler::wake(&app_handle);
+    Ok(saved)
 }
 
 // -- backup and import -----------------------------------------------------
@@ -339,6 +397,7 @@ pub fn backup_create(
 #[tauri::command]
 pub fn backup_restore(
     state: State<'_, AppState>,
+    app_handle: AppHandle,
     backup_path: String,
     target_path: String,
     backup_passphrase: String,
@@ -353,6 +412,7 @@ pub fn backup_restore(
     .map_err(err)?;
     let info = app.info().map_err(err)?;
     state.set(app);
+    crate::scheduler::wake(&app_handle);
     Ok(info)
 }
 
@@ -375,6 +435,7 @@ pub struct ImportApplied {
 #[tauri::command]
 pub fn import_apply(
     state: State<'_, AppState>,
+    app_handle: AppHandle,
     path: String,
     workspace_id: String,
 ) -> CmdResult<ImportApplied> {
@@ -416,6 +477,9 @@ pub fn import_apply(
                 skipped += 1;
             }
         }
+    }
+    if imported > 0 {
+        crate::scheduler::wake(&app_handle);
     }
     Ok(ImportApplied { imported, skipped })
 }
@@ -468,6 +532,7 @@ pub async fn secure_submit(
             let info = app.info().map_err(err)?;
             state.set(app);
             secure::hide(&app_handle);
+            crate::scheduler::wake(&app_handle);
             let _ = app_handle.emit("apiwall:unlocked", info);
             Ok(SecureOutcome {
                 mode: "create".into(),
@@ -480,6 +545,7 @@ pub async fn secure_submit(
             let app = state.get().map_err(|_| "no vault is open".to_string())?;
             let info = app.unlock(&password).map_err(err)?;
             secure::hide(&app_handle);
+            crate::scheduler::wake(&app_handle);
             let _ = app_handle.emit("apiwall:unlocked", info);
             Ok(SecureOutcome {
                 mode: "unlock".into(),

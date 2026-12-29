@@ -18,6 +18,7 @@ use apiwall_crypto::{
     check_verifier, derive_kek, derive_verifier_key, make_verifier, seed_wrap_aad, unwrap_key,
     wrap_key, Key, Keyring, Purpose,
 };
+use apiwall_providers::adapters::generic::{CustomProfile, ProfileAuth};
 use apiwall_providers::registry;
 use apiwall_providers::{
     AdapterConfig, AdapterCtx, Capabilities, CapabilityResult, CredentialMaterial, NetworkPolicy,
@@ -35,11 +36,14 @@ use uuid::Uuid;
 
 pub const DEFAULT_REVEAL_WINDOW_SECONDS: i64 = 300;
 pub const AUDIT_ACTOR: &str = "local";
+pub const SCHEDULER_ACTOR: &str = "scheduler";
+pub const DEFAULT_SCHEDULER_INTERVAL_MINUTES: i64 = 60;
 
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     /// Allow the reveal action at all. When false the interface must not offer it.
     pub reveal_enabled: bool,
@@ -52,6 +56,9 @@ pub struct Settings {
     pub expiry_warning_days: i64,
     pub language: String,
     pub theme: String,
+    /// Opt-in background validation while the vault is unlocked. Off by default.
+    pub scheduler_enabled: bool,
+    pub scheduler_interval_minutes: i64,
 }
 
 impl Default for Settings {
@@ -65,6 +72,8 @@ impl Default for Settings {
             expiry_warning_days: 14,
             language: "en".into(),
             theme: "dark".into(),
+            scheduler_enabled: false,
+            scheduler_interval_minutes: DEFAULT_SCHEDULER_INTERVAL_MINUTES,
         }
     }
 }
@@ -76,6 +85,7 @@ impl Settings {
         self.reveal_window_seconds = self.reveal_window_seconds.clamp(0, 3600);
         self.auto_lock_minutes = self.auto_lock_minutes.clamp(1, 240);
         self.expiry_warning_days = self.expiry_warning_days.clamp(0, 365);
+        self.scheduler_interval_minutes = self.scheduler_interval_minutes.clamp(5, 1440);
         if self.language != "fa" {
             self.language = "en".into();
         }
@@ -130,6 +140,8 @@ pub struct CredentialView {
     pub last_validated_at: Option<i64>,
     pub usage_count: i64,
     pub capabilities: Option<Capabilities>,
+    /// Whether scheduled validation includes this credential. Absent metadata means yes.
+    pub auto_validate: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -162,6 +174,9 @@ pub struct CredentialUpdate {
     pub rotate_after_days: Option<Option<i64>>,
     pub requires_reauth: Option<String>,
     pub tags: Option<Vec<String>>,
+    /// Whether scheduled validation should include this credential.
+    #[serde(default)]
+    pub auto_validate: Option<bool>,
     /// Fields to add or replace. An empty value means "leave unchanged".
     pub fields: Vec<FieldInput>,
 }
@@ -206,6 +221,39 @@ pub struct ProviderView {
     pub docs_url: Option<String>,
     /// Absent when API Wall knows the name but cannot say what its API supports.
     pub capabilities: Option<Capabilities>,
+    /// Set for user-defined profiles, which live inside one workspace.
+    pub workspace_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomProfileInput {
+    pub workspace_id: String,
+    pub id: String,
+    pub display_name: String,
+    pub base_url: String,
+    pub auth_kind: String,
+    pub auth_header: Option<String>,
+    pub validation_path: String,
+    pub docs_url: Option<String>,
+    #[serde(default)]
+    pub allow_private_network: bool,
+    #[serde(default)]
+    pub allow_insecure_http: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CustomProfileView {
+    pub workspace_id: String,
+    pub id: String,
+    pub display_name: String,
+    pub base_url: String,
+    pub auth_kind: String,
+    pub auth_header: Option<String>,
+    pub validation_path: String,
+    pub docs_url: Option<String>,
+    pub allow_private_network: bool,
+    pub allow_insecure_http: bool,
+    pub credential_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -824,6 +872,18 @@ impl App {
                 now,
             )?;
         }
+        if let Some(auto) = update.auto_validate {
+            meta::put(
+                &self.db,
+                &sealer,
+                ws,
+                OwnerKind::Credential,
+                &key,
+                "auto_validate",
+                if auto { "true" } else { "false" },
+                now,
+            )?;
+        }
         if let Some(exp) = update.expires_at {
             set_expiry(&self.db, cred_id, exp)?;
         }
@@ -941,8 +1001,21 @@ impl App {
             .flatten()
         };
         let provider_id = get("provider_ref").unwrap_or_else(|| "unknown".into());
-        let provider_name = registry::service_display_name(&provider_id)
+        let custom = if provider_id.starts_with("custom:") {
+            custom_profile(&self.db, sealer, ws, &provider_id).ok()
+        } else {
+            None
+        };
+        let provider_name = custom
+            .as_ref()
+            .map(|profile| profile.display_name.clone())
+            .or_else(|| registry::service_display_name(&provider_id))
             .unwrap_or_else(|| provider_id.clone());
+        let capabilities = match &custom {
+            Some(profile) => registry::adapter_for(&provider_id, Some(profile.clone()))
+                .map(|adapter| adapter.capabilities()),
+            None => registry::capabilities_for(&provider_id),
+        };
         let tags: Vec<String> = get("tags")
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
@@ -955,7 +1028,7 @@ impl App {
         Ok(CredentialView {
             id: key.clone(),
             workspace_id: ws.to_string(),
-            capabilities: registry::capabilities_for(&provider_id),
+            capabilities,
             provider_id,
             provider_name,
             label: get("label").unwrap_or_else(|| "Untitled".into()),
@@ -972,6 +1045,7 @@ impl App {
             updated_at: row.updated_at,
             last_validated_at: row.last_validated_at,
             usage_count: row.usage_count,
+            auto_validate: get("auto_validate").map(|v| v != "false").unwrap_or(true),
         })
     }
 
@@ -1128,6 +1202,53 @@ impl App {
         id: &str,
         network: NetworkPolicy,
     ) -> Result<ValidationOutcomeView> {
+        self.validate_credential_as(id, network, AUDIT_ACTOR).await
+    }
+
+    /// Validate one credential on behalf of the background scheduler. The audit trail records
+    /// the scheduler as the actor, so a periodic check is distinguishable from a manual one.
+    pub async fn validate_credential_scheduled(&self, id: &str) -> Result<ValidationOutcomeView> {
+        let settings = self.settings();
+        if !settings.scheduler_enabled {
+            return Err(ApiWallError::Disabled);
+        }
+        if !self.get_credential(id)?.auto_validate {
+            return Err(ApiWallError::Disabled);
+        }
+        self.validate_credential_as(id, NetworkPolicy::default(), SCHEDULER_ACTOR)
+            .await
+    }
+
+    /// Credentials whose last validation is missing or older than the configured interval.
+    /// Soft-deleted rows are already excluded by `list_credentials`.
+    pub fn due_credentials(&self, now: i64) -> Result<Vec<String>> {
+        let settings = self.settings();
+        if !settings.scheduler_enabled || settings.offline_mode {
+            return Ok(Vec::new());
+        }
+        let interval_ms = settings.scheduler_interval_minutes.saturating_mul(60_000);
+        let mut due = Vec::new();
+        for cred in self.list_credentials(None, None)? {
+            if !cred.auto_validate {
+                continue;
+            }
+            let is_due = match cred.last_validated_at {
+                None => true,
+                Some(at) => now.saturating_sub(at) >= interval_ms,
+            };
+            if is_due {
+                due.push(cred.id);
+            }
+        }
+        Ok(due)
+    }
+
+    async fn validate_credential_as(
+        &self,
+        id: &str,
+        network: NetworkPolicy,
+        actor: &str,
+    ) -> Result<ValidationOutcomeView> {
         if self.settings().offline_mode {
             return Err(ApiWallError::Disabled);
         }
@@ -1167,9 +1288,18 @@ impl App {
         let profile = if provider_id.starts_with("custom:") {
             let session = self.session_read()?;
             let sealer = Sealer::new(&session.keyring);
-            custom_profile(&self.db, &sealer, workspace_id, &provider_id).ok()
+            Some(custom_profile(
+                &self.db,
+                &sealer,
+                workspace_id,
+                &provider_id,
+            )?)
         } else {
             None
+        };
+        let network = match &profile {
+            Some(profile) => profile.network_policy(),
+            None => network,
         };
         let adapter = registry::adapter_for(&provider_id, profile)
             .ok_or_else(|| ApiWallError::invalid_input("unknown provider"))?;
@@ -1362,7 +1492,7 @@ impl App {
         audit::append(
             &self.db,
             &session.keyring,
-            AUDIT_ACTOR,
+            actor,
             "credential.validate",
             Some("credential"),
             Some(&cred_id.to_string()),
@@ -1466,6 +1596,7 @@ impl App {
                 capabilities: Some(entry.capabilities),
                 is_builtin: true,
                 docs_url: Some(entry.docs_url.to_string()),
+                workspace_id: None,
             })
             .collect();
         for service in apiwall_providers::services::recognized() {
@@ -1478,6 +1609,7 @@ impl App {
                 capabilities: registry::capabilities_for(service.id),
                 is_builtin: true,
                 docs_url: Some(service.docs_url.to_string()),
+                workspace_id: None,
             });
         }
         if let Ok(session) = self.session_read() {
@@ -1491,22 +1623,19 @@ impl App {
                     "profile",
                 )?;
                 for (id, json) in profiles {
-                    if out.iter().any(|p| p.id == id) {
-                        continue;
-                    }
-                    let Ok(profile) =
-                        serde_json::from_str::<apiwall_providers::adapters::generic::CustomProfile>(
-                            &json,
-                        )
-                    else {
+                    let Ok(profile) = serde_json::from_str::<CustomProfile>(&json) else {
                         continue;
                     };
+                    let capabilities = registry::adapter_for(&id, Some(profile.clone()))
+                        .map(|adapter| adapter.capabilities());
+                    let docs_url = profile.docs_url.clone();
                     out.push(ProviderView {
-                        id: id.clone(),
+                        id,
                         display_name: profile.display_name,
-                        capabilities: registry::capabilities_for(&id),
+                        capabilities,
                         is_builtin: false,
-                        docs_url: None,
+                        docs_url,
+                        workspace_id: Some(workspace.id.to_string()),
                     });
                 }
             }
@@ -1517,6 +1646,212 @@ impl App {
                 .then_with(|| a.display_name.cmp(&b.display_name))
         });
         Ok(out)
+    }
+
+    /// User-defined OpenAI-compatible profiles, with the workspace each belongs to.
+    pub fn list_custom_profiles(&self) -> Result<Vec<CustomProfileView>> {
+        let session = self.session_read()?;
+        let sealer = Sealer::new(&session.keyring);
+        let mut out = Vec::new();
+        for workspace in workspace::list(&self.db)? {
+            let profiles = meta::get_all(
+                &self.db,
+                &sealer,
+                workspace.id,
+                OwnerKind::Setting,
+                "profile",
+            )?;
+            for (_id, json) in profiles {
+                let Ok(profile) = serde_json::from_str::<CustomProfile>(&json) else {
+                    continue;
+                };
+                out.push(self.custom_profile_view(&sealer, workspace.id, profile)?);
+            }
+        }
+        out.sort_by(|a, b| {
+            a.display_name
+                .cmp(&b.display_name)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(out)
+    }
+
+    /// Create a custom provider profile inside one workspace. A profile with the same id in the
+    /// same workspace is refused; use update to change an existing one.
+    pub fn create_custom_profile(&self, input: CustomProfileInput) -> Result<CustomProfileView> {
+        let session = self.session_read()?;
+        let sealer = Sealer::new(&session.keyring);
+        let ws_id = parse_id(&input.workspace_id)?;
+        if !workspace::exists(&self.db, ws_id)? {
+            return Err(ApiWallError::NotFound);
+        }
+        let profile = custom_profile_from_input(&input)?;
+        if meta::get(
+            &self.db,
+            &sealer,
+            ws_id,
+            OwnerKind::Setting,
+            &profile.id,
+            "profile",
+        )?
+        .is_some()
+        {
+            return Err(ApiWallError::conflict(
+                "a custom provider with this id already exists in this workspace",
+            ));
+        }
+        self.store_custom_profile(&session.keyring, &sealer, ws_id, profile)
+    }
+
+    /// Replace an existing custom provider profile in its workspace.
+    pub fn update_custom_profile(&self, input: CustomProfileInput) -> Result<CustomProfileView> {
+        let session = self.session_read()?;
+        let sealer = Sealer::new(&session.keyring);
+        let ws_id = parse_id(&input.workspace_id)?;
+        if !workspace::exists(&self.db, ws_id)? {
+            return Err(ApiWallError::NotFound);
+        }
+        let profile = custom_profile_from_input(&input)?;
+        if meta::get(
+            &self.db,
+            &sealer,
+            ws_id,
+            OwnerKind::Setting,
+            &profile.id,
+            "profile",
+        )?
+        .is_none()
+        {
+            return Err(ApiWallError::NotFound);
+        }
+        self.store_custom_profile(&session.keyring, &sealer, ws_id, profile)
+    }
+
+    fn store_custom_profile(
+        &self,
+        keyring: &Keyring,
+        sealer: &Sealer<'_>,
+        ws_id: Uuid,
+        profile: CustomProfile,
+    ) -> Result<CustomProfileView> {
+        let json = serde_json::to_string(&profile).map_err(|_| {
+            ApiWallError::internal("could not serialise the custom provider profile")
+        })?;
+        meta::put(
+            &self.db,
+            sealer,
+            ws_id,
+            OwnerKind::Setting,
+            &profile.id,
+            "profile",
+            &json,
+            apiwall_core::now_millis(),
+        )?;
+        let detail = format!(
+            "workspace={} base_url={} private_network={} insecure_http={}",
+            ws_id, profile.base_url, profile.allow_private_network, profile.allow_insecure_http
+        );
+        audit::append(
+            &self.db,
+            keyring,
+            AUDIT_ACTOR,
+            "provider.custom.save",
+            Some("provider"),
+            Some(&profile.id),
+            "ok",
+            Some(&detail),
+        )?;
+        self.custom_profile_view(sealer, ws_id, profile)
+    }
+
+    /// Remove a custom provider profile from one workspace. Credentials that still reference it
+    /// (even soft-deleted ones) block the removal, because without the profile they could no
+    /// longer be validated.
+    pub fn delete_custom_profile(&self, workspace_id: &str, id: &str) -> Result<()> {
+        let session = self.session_read()?;
+        let sealer = Sealer::new(&session.keyring);
+        let ws_id = parse_id(workspace_id)?;
+        if !workspace::exists(&self.db, ws_id)? {
+            return Err(ApiWallError::NotFound);
+        }
+        let id = id.trim();
+        if !id.starts_with("custom:") {
+            return Err(ApiWallError::invalid_input(
+                "a custom profile id must begin with 'custom:'",
+            ));
+        }
+        if meta::get(&self.db, &sealer, ws_id, OwnerKind::Setting, id, "profile")?.is_none() {
+            return Err(ApiWallError::NotFound);
+        }
+        if self.profile_credential_count(&sealer, ws_id, id)? > 0 {
+            return Err(ApiWallError::conflict(
+                "this custom provider is still used by credentials; delete them first",
+            ));
+        }
+        meta::delete(&self.db, ws_id, OwnerKind::Setting, id)?;
+        audit::append(
+            &self.db,
+            &session.keyring,
+            AUDIT_ACTOR,
+            "provider.custom.delete",
+            Some("provider"),
+            Some(id),
+            "ok",
+            Some(&format!("workspace={ws_id}")),
+        )?;
+        Ok(())
+    }
+
+    fn profile_credential_count(
+        &self,
+        sealer: &Sealer<'_>,
+        workspace_id: Uuid,
+        profile_id: &str,
+    ) -> Result<i64> {
+        let mut count = 0i64;
+        for row in cred_repo::all_rows_in_vault(&self.db)? {
+            if row.workspace_id != workspace_id {
+                continue;
+            }
+            let provider = meta::get(
+                &self.db,
+                sealer,
+                workspace_id,
+                OwnerKind::Credential,
+                &row.id.to_string(),
+                "provider_ref",
+            )?;
+            if provider.as_deref() == Some(profile_id) {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    fn custom_profile_view(
+        &self,
+        sealer: &Sealer<'_>,
+        workspace_id: Uuid,
+        profile: CustomProfile,
+    ) -> Result<CustomProfileView> {
+        let credential_count = self.profile_credential_count(sealer, workspace_id, &profile.id)?;
+        let (auth_kind, auth_header) = match profile.auth {
+            ProfileAuth::Bearer => ("bearer".to_string(), None),
+            ProfileAuth::Header(name) => ("header".to_string(), Some(name)),
+        };
+        Ok(CustomProfileView {
+            workspace_id: workspace_id.to_string(),
+            id: profile.id,
+            display_name: profile.display_name,
+            base_url: profile.base_url,
+            auth_kind,
+            auth_header,
+            validation_path: profile.validation_path,
+            docs_url: profile.docs_url,
+            allow_private_network: profile.allow_private_network,
+            allow_insecure_http: profile.allow_insecure_http,
+            credential_count,
+        })
     }
 
     pub fn settings(&self) -> Settings {
@@ -1647,6 +1982,84 @@ fn set_expiry(db: &Db, id: Uuid, expires_at: Option<i64>) -> Result<()> {
         )
         .map_err(|e| ApiWallError::storage(format!("update expiry: {e}")))?;
     Ok(())
+}
+
+fn custom_profile_from_input(input: &CustomProfileInput) -> Result<CustomProfile> {
+    let id = input.id.trim();
+    let suffix = id.strip_prefix("custom:").unwrap_or("");
+    let valid_suffix = !suffix.is_empty()
+        && suffix.len() <= 64
+        && suffix
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.')
+        && suffix
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        && suffix
+            .chars()
+            .last()
+            .is_some_and(|c| c.is_ascii_alphanumeric());
+    if !valid_suffix {
+        return Err(ApiWallError::invalid_input(
+            "a custom provider id must look like custom:<lowercase letters, digits, dots and dashes>",
+        ));
+    }
+    let display_name = input.display_name.trim();
+    if display_name.is_empty() {
+        return Err(ApiWallError::invalid_input(
+            "a custom provider needs a display name",
+        ));
+    }
+    let auth = match input.auth_kind.trim() {
+        "bearer" => ProfileAuth::Bearer,
+        "header" => ProfileAuth::Header(
+            input
+                .auth_header
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+        ),
+        _ => {
+            return Err(ApiWallError::invalid_input(
+                "the auth kind must be bearer or header",
+            ))
+        }
+    };
+    let profile = CustomProfile {
+        id: id.to_string(),
+        display_name: display_name.to_string(),
+        base_url: input.base_url.trim().trim_end_matches('/').to_string(),
+        auth,
+        validation_path: input.validation_path.trim().to_string(),
+        docs_url: input
+            .docs_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        allow_private_network: input.allow_private_network,
+        allow_insecure_http: input.allow_insecure_http,
+    };
+    profile.validate().map_err(ApiWallError::invalid_input)?;
+    let policy = profile.network_policy();
+    apiwall_providers::ssrf::validate_url(&profile.base_url, policy)
+        .map_err(|e| ApiWallError::invalid_input(format!("the base URL is not permitted: {e}")))?;
+    let joined = format!("{}{}", profile.base_url, profile.validation_path);
+    apiwall_providers::ssrf::validate_url(&joined, policy).map_err(|e| {
+        ApiWallError::invalid_input(format!("the validation URL is not permitted: {e}"))
+    })?;
+    if let Some(docs) = &profile.docs_url {
+        let parsed = url::Url::parse(docs)
+            .map_err(|_| ApiWallError::invalid_input("the documentation URL is not a valid URL"))?;
+        if parsed.scheme() != "http" && parsed.scheme() != "https" {
+            return Err(ApiWallError::invalid_input(
+                "the documentation URL must use http or https",
+            ));
+        }
+    }
+    Ok(profile)
 }
 
 fn custom_profile(

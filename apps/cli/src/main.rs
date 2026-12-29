@@ -210,6 +210,7 @@ async fn run(path: &PathBuf, command: &str, args: &[&str]) -> Result<ExitCode, A
                             rotate_after_days: None,
                             requires_reauth: None,
                             tags: None,
+                            auto_validate: None,
                             fields: secret
                                 .map(|v| {
                                     vec![FieldInput {
@@ -296,6 +297,10 @@ async fn run(path: &PathBuf, command: &str, args: &[&str]) -> Result<ExitCode, A
                             }
                             "language" => settings.language = value.to_string(),
                             "theme" => settings.theme = value.to_string(),
+                            "scheduler_enabled" => settings.scheduler_enabled = value == "true",
+                            "scheduler_interval_minutes" => {
+                                settings.scheduler_interval_minutes = value.parse().unwrap_or(60)
+                            }
                             _ => return Err(ApiWallError::invalid_input("unknown setting")),
                         }
                         let saved = app.update_settings(settings)?;

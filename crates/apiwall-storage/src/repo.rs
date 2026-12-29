@@ -809,6 +809,24 @@ pub mod credential {
         Ok(out)
     }
 
+    /// Every credential row, including soft-deleted ones. Used where a hidden reference must
+    /// still block an action, such as deleting a provider profile a deleted key still names.
+    pub fn all_rows_in_vault(db: &Db) -> Result<Vec<Credential>> {
+        let guard = db.conn();
+        let mut stmt = sql(
+            guard.prepare(&format!(
+                "SELECT {COLUMNS} FROM credential ORDER BY created_at DESC"
+            )),
+            "prepare credential row list",
+        )?;
+        let rows = sql(stmt.query_map([], map_row), "query credential rows")?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(sql(r, "credential row")?);
+        }
+        Ok(out)
+    }
+
     pub fn set_status(db: &Db, id: Uuid, status: CredentialStatus, now: i64) -> Result<()> {
         let guard = db.conn();
         sql(

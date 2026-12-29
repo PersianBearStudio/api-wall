@@ -39,7 +39,9 @@ impl Resolve for GuardedResolver {
                 return Err(Box::new(ssrf::SsrfError::NoAddresses) as BoxError);
             }
             for addr in &resolved {
-                if !policy.allow_private_network && ssrf::is_blocked(addr.ip()) {
+                let blocked = ssrf::is_link_local(addr.ip())
+                    || (!policy.allow_private_network && ssrf::is_blocked(addr.ip()));
+                if blocked {
                     return Err(Box::new(ssrf::SsrfError::BlockedAddress(addr.ip())) as BoxError);
                 }
             }

@@ -13,6 +13,8 @@
 
 pub mod clipboard;
 pub mod commands;
+pub mod dialog;
+pub mod scheduler;
 pub mod secure;
 
 use apiwall_app::App;
@@ -66,9 +68,11 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(AppState::empty())
         .manage(clipboard::ClipboardGuard::default())
         .manage(secure::SecureState::new())
+        .manage(scheduler::Scheduler::new())
         .invoke_handler(tauri::generate_handler![
             commands::vault_open_path,
             commands::default_vault_path,
@@ -88,6 +92,10 @@ pub fn run() {
             commands::secret_copy,
             commands::secret_reveal_begin,
             commands::provider_list,
+            commands::custom_profile_list,
+            commands::custom_profile_create,
+            commands::custom_profile_update,
+            commands::custom_profile_delete,
             commands::audit_list,
             commands::audit_verify,
             commands::audit_checkpoint,
@@ -104,6 +112,8 @@ pub fn run() {
             commands::secure_submit,
             commands::secure_change_password,
             commands::secure_close,
+            dialog::pick_open_path,
+            dialog::pick_save_path,
         ])
         .setup(|app| {
             #[cfg(desktop)]
@@ -158,6 +168,8 @@ pub fn run() {
                 // `tauri.android.conf.json` and created before `setup` runs.
                 let _ = app;
             }
+            let scheduler_handle = app.handle().clone();
+            tauri::async_runtime::spawn(scheduler::run(scheduler_handle));
             Ok(())
         })
         .run(tauri::generate_context!())

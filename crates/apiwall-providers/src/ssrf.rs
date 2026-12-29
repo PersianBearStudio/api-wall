@@ -120,6 +120,20 @@ pub fn validate_hostname(name: &str, policy: NetworkPolicy) -> Result<(), SsrfEr
     Ok(())
 }
 
+/// Link-local addresses (which include the cloud metadata range 169.254.0.0/16) are never
+/// reachable, even when a custom profile opts into the private network.
+pub fn is_link_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_link_local(),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return v4.is_link_local();
+            }
+            (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
 /// Is this address in a range the application must not reach without an explicit opt-in?
 pub fn is_blocked(ip: IpAddr) -> bool {
     match ip {
@@ -293,6 +307,23 @@ mod tests {
         for ip in ["1.1.1.1", "104.18.32.7", "2606:4700:4700::1111"] {
             let addr: IpAddr = ip.parse().unwrap();
             assert!(!is_blocked(addr), "{ip} should be allowed");
+        }
+    }
+
+    #[test]
+    fn link_local_is_blocked_even_under_the_private_opt_in() {
+        for ip in [
+            "169.254.169.254",
+            "169.254.0.1",
+            "fe80::1",
+            "::ffff:169.254.169.254",
+        ] {
+            let addr: IpAddr = ip.parse().unwrap();
+            assert!(is_link_local(addr), "{ip} must be treated as link-local");
+        }
+        for ip in ["127.0.0.1", "10.0.0.1", "192.168.1.5"] {
+            let addr: IpAddr = ip.parse().unwrap();
+            assert!(!is_link_local(addr), "{ip} is private but not link-local");
         }
     }
 

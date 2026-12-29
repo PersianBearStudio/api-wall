@@ -123,9 +123,7 @@ pub fn resolve_provider(item: &ImportedItem) -> Option<String> {
     if hint.is_empty() {
         return None;
     }
-    if apiwall_providers::registry::adapter_for(hint, None).is_none() {
-        return None;
-    }
+    apiwall_providers::registry::adapter_for(hint, None)?;
     Some(hint.to_string())
 }
 

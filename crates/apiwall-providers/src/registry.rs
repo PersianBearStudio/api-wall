@@ -205,12 +205,16 @@ mod tests {
             auth: crate::adapters::generic::ProfileAuth::Bearer,
             validation_path: "/v1/models".into(),
             docs_url: None,
+            allow_private_network: false,
+            allow_insecure_http: false,
         };
         assert!(p.validate().is_ok());
         p.validation_path = "v1/models".into();
         assert!(p.validate().is_err());
         p.validation_path = "/v1/models".into();
         p.auth = crate::adapters::generic::ProfileAuth::Header("Host".into());
+        assert!(p.validate().is_err());
+        p.auth = crate::adapters::generic::ProfileAuth::Header("Connection".into());
         assert!(p.validate().is_err());
         p.auth = crate::adapters::generic::ProfileAuth::Header("x-api-key".into());
         assert!(p.validate().is_ok());

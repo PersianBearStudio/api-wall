@@ -103,7 +103,10 @@ impl Db {
         if current < 1 {
             let tx = sql(guard.transaction(), "begin migration v1")?;
             sql(tx.execute_batch(DDL_V1), "apply schema")?;
-            sql(tx.execute_batch("PRAGMA user_version = 1"), "set schema version")?;
+            sql(
+                tx.execute_batch("PRAGMA user_version = 1"),
+                "set schema version",
+            )?;
             sql(tx.commit(), "commit migration v1")?;
         }
         if current < 2 {
@@ -526,6 +529,9 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(provider_table, 1, "the snapshot must still be the old schema");
+        assert_eq!(
+            provider_table, 1,
+            "the snapshot must still be the old schema"
+        );
     }
 }

@@ -11,7 +11,9 @@ use apiwall_backup::{
 use apiwall_core::ids::OwnerKind;
 use apiwall_core::{ApiWallError, Result};
 use apiwall_crypto::kdf::KdfParams;
+use apiwall_providers::adapters::generic::{CustomProfile, ProfileAuth};
 use apiwall_storage::repo::{credential as cred_repo, meta};
+use std::collections::HashMap;
 use std::path::Path;
 
 /// Build a payload from the unlocked vault.
@@ -19,6 +21,7 @@ pub fn build_payload(app: &App) -> Result<BackupPayload> {
     let vault_id = app.db().vault_id()?;
     app.with_sealer(|sealer| {
         let mut workspaces = Vec::new();
+        let mut custom_profiles = Vec::new();
         for ws in apiwall_storage::repo::workspace::list(app.db())? {
             let ws_key = ws.id.to_string();
             let name = meta::get(
@@ -38,6 +41,18 @@ pub fn build_payload(app: &App) -> Result<BackupPayload> {
                 &ws_key,
                 "description",
             )?;
+
+            for (_id, json) in
+                meta::get_all(app.db(), sealer, ws.id, OwnerKind::Setting, "profile")?
+            {
+                let Ok(profile) = serde_json::from_str::<serde_json::Value>(&json) else {
+                    continue;
+                };
+                custom_profiles.push(serde_json::json!({
+                    "workspace_id": ws_key,
+                    "profile": profile,
+                }));
+            }
 
             let mut credentials = Vec::new();
             for row in cred_repo::list(app.db(), ws.id)? {
@@ -88,7 +103,7 @@ pub fn build_payload(app: &App) -> Result<BackupPayload> {
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             vault_id: vault_id.to_string(),
             workspaces,
-            custom_profiles: Vec::new(),
+            custom_profiles,
         })
     })
 }
@@ -158,10 +173,54 @@ pub fn restore(
 
     let app = App::create_with_params(new_vault_path, new_master_password, KdfParams::strong()?)?;
 
-    // Replace the automatically created workspace with the ones from the backup.
+    // Replace the automatically created workspace with the ones from the backup. Profiles are
+    // restored before credentials because a credential for a custom provider needs its profile.
+    let mut workspace_map: HashMap<String, String> = HashMap::new();
     for ws in &payload.workspaces {
         let ws_id = app.create_workspace(&ws.name, ws.description.as_deref())?;
-        let ws_uuid = uuid::Uuid::parse_str(&ws_id)
+        workspace_map.insert(ws.id.clone(), ws_id);
+    }
+
+    for entry in &payload.custom_profiles {
+        let Some(old_ws) = entry.get("workspace_id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(new_ws) = workspace_map.get(old_ws) else {
+            continue;
+        };
+        let Some(profile_value) = entry.get("profile") else {
+            continue;
+        };
+        let Ok(profile) = serde_json::from_value::<CustomProfile>(profile_value.clone()) else {
+            tracing::warn!(workspace = %old_ws, "skipping a malformed custom provider profile");
+            continue;
+        };
+        let (auth_kind, auth_header) = match profile.auth {
+            ProfileAuth::Bearer => ("bearer".to_string(), None),
+            ProfileAuth::Header(name) => ("header".to_string(), Some(name)),
+        };
+        let input = crate::CustomProfileInput {
+            workspace_id: new_ws.clone(),
+            id: profile.id,
+            display_name: profile.display_name,
+            base_url: profile.base_url,
+            auth_kind,
+            auth_header,
+            validation_path: profile.validation_path,
+            docs_url: profile.docs_url,
+            allow_private_network: profile.allow_private_network,
+            allow_insecure_http: profile.allow_insecure_http,
+        };
+        if let Err(e) = app.create_custom_profile(input) {
+            tracing::warn!(workspace = %old_ws, "skipping a restored custom provider profile: {e}");
+        }
+    }
+
+    for ws in &payload.workspaces {
+        let Some(ws_id) = workspace_map.get(&ws.id) else {
+            continue;
+        };
+        let ws_uuid = uuid::Uuid::parse_str(ws_id)
             .map_err(|_| ApiWallError::Backup("malformed workspace id".into()))?;
         for cred in &ws.credentials {
             let input = crate::CredentialInput {

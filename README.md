@@ -131,6 +131,7 @@ cannot see any name, note, tag, provider, or key. This trade-off is documented r
 | **Reveal** | Shows the key on screen for a short time. It always asks you to type your master password again first. You can turn reveal off entirely in Settings. |
 | **Provider checks** | Ask a service whether a key still works. The answer is reported as one of: valid, expiring soon, expired, invalid, limited permissions, rate limited, unreachable, or provider error. |
 | **Check history** | Every check is recorded, so you can see when a key last worked. |
+| **Background validation** | An optional switch in Settings that re-checks your keys on a schedule while the vault is unlocked and the app is open. Off by default; each key can be excluded; skipped in offline mode. |
 | **Expiry tracking** | Set an expiry date and API Wall warns you before it passes. |
 | **Offline mode** | A switch that stops the application from making any network request at all. |
 
@@ -279,10 +280,12 @@ Run the installer for the new version. It replaces the application and leaves yo
 
 When you copy a key, API Wall clears the clipboard after about 30 seconds. On Windows, the
 operating system also keeps a clipboard history and, if you have signed in with a Microsoft
-account, may sync the clipboard to your other devices. **That Windows feature is not yet disabled
-by API Wall**, so a copied key can appear in Windows clipboard history. If that matters to you,
-turn clipboard history off in Windows Settings, or use **Reveal** instead of **Copy** and read the
-key from the screen. This limitation is recorded on the release page.
+account, may sync the clipboard to your other devices. API Wall writes copied keys through the
+clipboard's secret mode, which sets the Windows clipboard-exclusion formats so the key is kept out
+of clipboard history and cloud sync; on Linux and macOS it sets the clipboard-manager history
+hint, and on Android the clip is marked sensitive. This has not been manually verified on a
+Windows desktop in this environment. Any program that can read the clipboard can still read a key
+while it is on the clipboard, so use **Reveal** if you would rather not put it there at all.
 
 ## 9. Installing on Android
 
@@ -314,9 +317,11 @@ API Wall requests **one** Android permission: **internet access**. It asks for n
 permission, no camera, no location, and no access to your contacts or files. Its vault is written
 into the app's own private folder, which every app may use without asking.
 
-Internet access is requested for exactly one purpose: the **Validate** button, which asks a
-provider whether a key is still accepted. Nothing is sent anywhere unless you press it. There is a
-global **Offline mode** switch in Settings that stops every network request even then.
+Internet access is requested for provider checks: the **Validate** button asks a provider whether
+a key is still accepted, and the optional **Background validation** switch in Settings repeats
+that check on a schedule. Background validation is off by default, and nothing is sent anywhere
+unless you press **Validate** or turn that switch on. There is a global **Offline mode** switch in
+Settings that stops every network request even then.
 
 The permission list of every released APK is printed during the build and recorded on the release
 page, so you can check this claim for yourself instead of taking our word for it.
@@ -341,8 +346,8 @@ make a backup first.
 When API Wall opens for the first time you will see a small window asking for a **vault file**
 location.
 
-On Windows and Linux you can leave the suggested location as it is. On Android the location is
-chosen for you.
+On Windows and Linux you can leave the suggested location as it is, or click **Browse…** to pick
+the folder and file name in a file dialog. On Android the location is chosen for you.
 
 Click **Create vault**. A second window appears and asks you to choose a **master password** and
 type it twice.
@@ -423,6 +428,12 @@ API Wall asks the provider whether the key is accepted. After a moment you get o
 
 The result is recorded, and **Check history** in the details panel shows the last few attempts.
 
+If you want API Wall to re-check your keys automatically, turn on **Background validation** in
+Settings and choose how often. It runs only while the vault is unlocked and the application is
+open, never in offline mode. Each credential has an **Include in background checks** switch in
+its details panel, so a key you would rather leave alone is skipped. Scheduled results are marked
+as coming from the scheduler in the activity log.
+
 ### Step 7 — Edit or delete a credential
 
 - **Edit**: select the credential, click **Edit credential**, change anything you like. To replace
@@ -440,7 +451,8 @@ everything. So make backups.
 
 In **Settings**, click **Backup**:
 
-1. Choose where to save the backup file.
+1. Choose where to save the backup file. Click **Choose…** to pick the location in a save dialog;
+   the suggested name ends in `.apiwallbackup`.
 2. Choose a **backup passphrase**. This is separate from your master password on purpose — it means
    you can restore the backup on a machine that has never seen your vault.
 3. Click **Create encrypted backup**. A message tells you how many credentials were written and
@@ -450,12 +462,12 @@ The backup file ends in `.apiwallbackup`. It is encrypted with the backup passph
 passphrase somewhere different from the backup file**, or a thief who gets both has everything.
 
 To restore, open API Wall on any machine and click **Restore from a backup** on the first screen.
-You will be asked where the new vault should live, the backup passphrase, and a new master
-password. Nothing carries over from the old installation — the restored vault is freshly encrypted
+You will be asked for the backup file (use **Browse…**), where the new vault should live (use
+**Choose…**), the backup passphrase, and a new master password. Nothing carries over from the old installation — the restored vault is freshly encrypted
 with brand-new keys, and the vault id changes.
 
-The same **Import** button reads a `.env` file, a `.csv`, or a `.json` file and shows you a masked
-preview before anything is written.
+The same **Import** button reads a `.env` file, a `.csv`, or a `.json` file — use **Browse…** to
+pick it — and shows you a masked preview before anything is written.
 
 > **If you import from a `.env` file, delete the original afterwards.** API Wall reads the file,
 > but the original is still on your disk. Deleting it is not a perfect guarantee on an SSD, so the
@@ -476,9 +488,9 @@ preview before anything is written.
 ### Does anything leave my device?
 
 **Not unless you ask it to.** The application makes no network request during normal use. It only
-contacts a provider when you click **Validate**, and it never contacts us, because there is no
-"us" to contact: there is no server, no analytics, no crash reporting, and no telemetry of any
-kind.
+contacts a provider when you click **Validate**, or on the schedule you turn on with
+**Background validation**, and it never contacts us, because there is no "us" to contact: there is
+no server, no analytics, no crash reporting, and no telemetry of any kind.
 
 The one honest caveat: when you validate a key, the provider learns your IP address and that a
 request came from this application. That is unavoidable if you want to ask a provider a question.
@@ -627,11 +639,13 @@ That release has no internet permission, so it cannot. Use the Linux or Windows 
 vault file.
 
 **Does it work with services that are not in the list?**
-You can safely store a key from *any* service — that always works. Automatic checking only works
-for the five built-in providers in this release: OpenAI, DeepSeek, NVIDIA NIM, GitHub and
-Cloudflare. The core engine already understands custom OpenAI-compatible endpoints, but the
-interface does not yet offer a way to add one. That is a known limitation of this release, listed
-on the release page.
+You can safely store a key from *any* service — that always works. Automatic checking works for
+the five built-in providers (OpenAI, DeepSeek, NVIDIA NIM, GitHub, Cloudflare) and for custom
+OpenAI-compatible profiles you define in the **Providers** page: a display name, base URL, Bearer
+or custom header authentication, and a validation path. Profiles are stored encrypted inside the
+vault, one workspace at a time. A gateway on localhost or a private network, or one that uses
+plain HTTP, needs the profile's explicit private-network/HTTP opt-in; such profiles are badged in
+the list and the opt-in is written to the audit log.
 
 **How big is the file?**
 Your vault is a few hundred kilobytes for a typical set of keys. The application is a few megabytes.

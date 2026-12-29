@@ -5,12 +5,14 @@
 //!
 //! The backend is Tauri's clipboard plugin rather than a platform-specific crate, so the same
 //! Rust-side code path serves Linux, Windows and Android. The value therefore never has to pass
-//! through the interface.
+//! through the interface. Writing through `write_secret` asks the platform to keep the value out
+//! of clipboard history: on Windows it sets the clipboard-exclusion formats (history and cloud
+//! sync), on Linux/macOS it sets the clipboard-manager history hint, and on Android the clip is
+//! marked sensitive.
 //!
 //! Limits, stated rather than hidden: any process that can read the clipboard can read it while
 //! it is populated, and Android refuses clipboard writes from a background app. A TTL bounds the
-//! window; it does not close it. The Android-specific exclusions (clipboard history, cloud sync)
-//! that Windows offers have no direct equivalent here and are not claimed.
+//! window; it does not close it.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -44,7 +46,7 @@ impl ClipboardGuard {
             String::from_utf8(value.to_vec()).map_err(|_| "the value is not text".to_string())?,
         );
         app.clipboard()
-            .write_text(text.to_string())
+            .write_secret(text.to_string())
             .map_err(|e| format!("could not write to the clipboard: {}", redact(&e)))?;
 
         let cleared_at = apiwall_core::now_millis() + (ttl_seconds as i64 * 1000);
@@ -78,7 +80,7 @@ impl ClipboardGuard {
             }
         };
         if digest(&existing) == marker {
-            let _ = app.clipboard().write_text(String::new());
+            let _ = app.clipboard().clear();
         }
         *self.last.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
