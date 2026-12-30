@@ -305,7 +305,20 @@ impl FileLock {
             .write(true)
             .share_mode(0)
             .open(&path)
-            .map_err(|_| ApiWallError::VaultInUse)?;
+            .map_err(|e| match e.raw_os_error() {
+                // ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION: another process holds the
+                // lock. Other failures (for example access denied because the folder is
+                // protected by Windows Defender Controlled Folder Access) must surface as a
+                // real filesystem error instead of a misleading "vault in use".
+                Some(32) | Some(33) => ApiWallError::VaultInUse,
+                _ => ApiWallError::Io(
+                    format!(
+                        "cannot create the vault lock file next to {}: {e}",
+                        vault.display()
+                    )
+                    .into(),
+                ),
+            })?;
         Ok(FileLock { file, path })
     }
 }

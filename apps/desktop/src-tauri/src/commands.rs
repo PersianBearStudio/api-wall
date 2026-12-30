@@ -41,10 +41,18 @@ pub struct Environment {
 ///
 /// Desktop keeps it in the user's documents so it is easy to find and copy; mobile uses the
 /// application's private data directory, which is the only location a sandboxed app may write
-/// to without asking for a storage permission.
+/// to without asking for a storage permission. On Windows the documents folder is a default
+/// Controlled Folder Access protected location, where an unsigned build cannot create the
+/// vault, so the default lives in the app's local data directory instead.
 pub fn default_vault_file<R: Runtime>(app: &AppHandle<R>) -> String {
     if cfg!(any(target_os = "android", target_os = "ios")) {
         if let Ok(dir) = app.path().app_data_dir() {
+            return dir.join("apiwall.vault.db").to_string_lossy().to_string();
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(dir) = app.path().app_local_data_dir() {
             return dir.join("apiwall.vault.db").to_string_lossy().to_string();
         }
     }
