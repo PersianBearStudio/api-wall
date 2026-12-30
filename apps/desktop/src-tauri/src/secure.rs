@@ -121,6 +121,7 @@ pub fn show<R: Runtime>(
                     "secure webview page load"
                 );
                 if matches!(payload.event(), PageLoadEvent::Finished) {
+                    let _ = window.unminimize();
                     let _ = window.show();
                     let _ = window.set_focus();
                 }
@@ -129,6 +130,7 @@ pub fn show<R: Runtime>(
             .map_err(|e| format!("could not open the secure window: {e}"))?,
     };
     if !created {
+        let _ = window.unminimize();
         window.show().map_err(|e| e.to_string())?;
         window.set_focus().map_err(|e| e.to_string())?;
     }
