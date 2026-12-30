@@ -97,9 +97,12 @@ pub fn show<R: Runtime>(
     mode: SecureMode,
     label: Option<String>,
 ) -> Result<(), String> {
+    use tauri::webview::PageLoadEvent;
     use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
-    let window = match app.get_webview_window("secure") {
+    let existing = app.get_webview_window("secure");
+    let created = existing.is_none();
+    let window = match existing {
         Some(w) => w,
         None => WebviewWindowBuilder::new(app, "secure", WebviewUrl::App("secure.html".into()))
             .title("API Wall — authorise")
@@ -108,11 +111,27 @@ pub fn show<R: Runtime>(
             .resizable(false)
             .always_on_top(true)
             .center()
+            // Stay hidden until the secure page has painted, so a slow or failed load never
+            // shows an empty white window.
+            .visible(false)
+            .on_page_load(|window, payload| {
+                tracing::info!(
+                    url = %payload.url(),
+                    event = ?payload.event(),
+                    "secure webview page load"
+                );
+                if matches!(payload.event(), PageLoadEvent::Finished) {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            })
             .build()
             .map_err(|e| format!("could not open the secure window: {e}"))?,
     };
-    window.show().map_err(|e| e.to_string())?;
-    window.set_focus().map_err(|e| e.to_string())?;
+    if !created {
+        window.show().map_err(|e| e.to_string())?;
+        window.set_focus().map_err(|e| e.to_string())?;
+    }
     // `WebviewWindow::emit` broadcasts to every webview in Tauri 2, which would deliver the
     // password prompt to the application window as well. The event is addressed to the secure
     // window by label instead.

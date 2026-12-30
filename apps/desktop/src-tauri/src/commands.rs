@@ -333,7 +333,7 @@ pub struct RevealBegin {
 }
 
 #[tauri::command]
-pub fn secret_reveal_begin(
+pub async fn secret_reveal_begin(
     state: State<'_, AppState>,
     secure_state: State<'_, SecureState>,
     app_handle: AppHandle,
@@ -540,8 +540,12 @@ pub struct SecureOutcome {
     pub message: String,
 }
 
+// Async so the secure window is built from the Tauri runtime, not from inside the WebView2
+// IPC callback. A synchronous command runs on the UI thread, and wry's WebView2 controller
+// creation pumps a nested message loop; doing that inside a WebView2 callback deadlocks on
+// Windows and leaves the native window blank.
 #[tauri::command]
-pub fn secure_begin(
+pub async fn secure_begin(
     secure_state: State<'_, SecureState>,
     app_handle: AppHandle,
     mode: String,
