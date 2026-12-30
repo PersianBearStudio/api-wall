@@ -1,6 +1,6 @@
 # API Wall — progress log
 
-Last updated: 2026-12-29. This file is the running record of what is built, what is verified, and
+Last updated: 2026-12-30. This file is the running record of what is built, what is verified, and
 what is knowingly incomplete.
 
 ## 1. Status
@@ -11,7 +11,7 @@ interface or the `apiwall` CLI, against the same service layer.
 
 ```
 $ cargo test --workspace
-179 tests, 0 failures
+190 tests, 0 failures
 $ cargo clippy --workspace --all-targets
 0 warnings
 $ cargo fmt --all -- --check
@@ -42,6 +42,8 @@ clean
 | M15 | User-defined OpenAI-compatible provider profiles in the interface: create/edit/delete per workspace, Bearer or custom header, stored private-network/HTTP opt-ins (badged and audited), backup/restore round trip | done | lifecycle tests cover CRUD, validation policy, workspace scoping, backup, and localhost validation |
 | M16 | Native file picker for vault, backup/restore and import on desktop | done | Rust-side open/save commands with purpose filters and default extensions; unit tests cover filters and extensions; dialog not clicked through in a desktop session here |
 | M17 | Opt-in background validation scheduler with per-credential opt-out and scheduler audit actor | done | lifecycle tests cover due selection, opt-out, offline skip and audit actor; the shell loop compiles and was not observed running in a desktop session here |
+| M18 | UX fixes: sticky Settings save button, password visibility toggle on every password field, optional provider with offline auto-detection/manual entry/blank, dark-mode select styling, localized vault-lock dialog | done | frontend build, Rust tests; not clicked through in a desktop session here |
+| M19 | Security fixes: mobile reveal removed (desktop-only); vault-lock errors name the holder and offer closing only another API Wall process, then still ask for the master password | done | unit and lifecycle tests; mobile/Windows builds verified only through the release workflow |
 
 ## 3. What was verified by running it
 
@@ -85,7 +87,7 @@ platform still cannot do, is recorded below so the release notes and the README 
 | Change | Reason |
 |---|---|
 | The clipboard backend moved from the X11-only `arboard` crate to Tauri's clipboard plugin | one Rust-side copy path with its TTL clear now serves all three platforms, and the value still never passes through the interface |
-| The secure surface is platform-gated | desktop keeps the separate window; platforms with a single webview receive the same events and render an overlay |
+| The secure surface is platform-gated | desktop keeps the separate window for passwords and reveal; platforms with a single webview receive password-entry events and render an overlay, while reveal is refused |
 | Mobile entry point, mobile-aware default vault location, Android configuration overlay | the platform creates the single webview, so the window is declared per platform instead of in code |
 | A full icon set including a Windows `.ico` | the Windows and Linux bundlers require it |
 | A restore flow in the interface | the CLI already had it; the README promises it, so the interface needed it too |
@@ -103,13 +105,14 @@ Linux by guesswork.
 
 | Platform | Gap | Consequence |
 |---|---|---|
-| Android | Reveal happens in an overlay inside the single application webview | A revealed value reaches the main renderer. Android offers no web-view process isolation to begin with; the desktop builds keep the separate window. Documented in the README rather than presented as equivalent |
+| Android | Reveal is disabled; password entry and password changes use the overlay inside the single application webview | No revealed value ever reaches the main renderer. Android offers no web-view process isolation to begin with; the desktop builds keep the separate window. Documented in the README rather than presented as equivalent |
 | Android | The APK is signed with a generated development key | It installs and runs, and updates over itself, but it is not suitable for the Play Store, which requires a key the project would have to hold long term |
 | Android | Custom OpenAI-compatible providers are exposed in the shared interface but have not been exercised on Android | Desktop is verified; Android packaging keeps the same UI but is unverified for this feature |
 | Windows | Clipboard exclusions are set through the clipboard plugin's secret mode; not manually checked on a Windows desktop here | A copied key should stay out of Windows clipboard history and cloud sync; the exclusion behaviour is stated in the README as unverified on a Windows desktop |
 | Windows | The installer is unsigned | SmartScreen shows a "Windows protected your PC" prompt. Documented with the exact steps to proceed |
 | All | Native file picker is desktop-only; mobile paths are typed | The Rust commands return no path on Android/iOS so the typed field remains there; the desktop dialog was compiled and unit-tested, not clicked through in a desktop session here |
 | All | Background validation is opt-in and runs only while the app is open and the vault is unlocked; mobile background behaviour is unverified | The adapter layer can fetch usage and quota but the interface does not chart them yet |
+| All | The 0.3.1 interface changes (sticky Save, password eye, optional provider/auto-detect, dark selects, vault-lock dialog) compile and are covered by Rust tests where applicable | They were not clicked through in a desktop session in this environment; Windows and Android builds are checked by the release workflow |
 
 ## 6. Licence
 

@@ -70,7 +70,23 @@ function passwordField(id: string, label: string, autofocus = false): HTMLElemen
   if (autofocus) {
     window.setTimeout(() => input.focus(), 30);
   }
-  return el("div", { className: "field" }, [el("label", { htmlFor: id, textContent: label }), input]);
+  const toggle = el("button", {
+    type: "button",
+    className: "password-toggle",
+    textContent: "Show",
+  });
+  toggle.setAttribute("aria-label", "Show password");
+  toggle.addEventListener("click", () => {
+    const visible = input.type === "password";
+    input.type = visible ? "text" : "password";
+    toggle.textContent = visible ? "Hide" : "Show";
+    toggle.setAttribute("aria-label", visible ? "Hide password" : "Show password");
+    input.focus();
+  });
+  return el("div", { className: "field" }, [
+    el("label", { htmlFor: id, textContent: label }),
+    el("div", { className: "password-field" }, [input, toggle]),
+  ]);
 }
 
 function renderForm(label: string | null): void {

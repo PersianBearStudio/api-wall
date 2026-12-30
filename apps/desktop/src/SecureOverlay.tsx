@@ -1,13 +1,13 @@
 // The secure surface for platforms with a single webview.
 //
-// On desktop the same flows happen in a separate window whose renderer never shares a context
-// with the application. Mobile platforms support only one webview, so the surface is rendered
-// here instead, and a revealed value does reach this renderer. That is a real weakening, stated
-// in the documentation, and it is why the value is still drawn to a canvas rather than placed in
-// a DOM text node, still TTL-bound, and still hidden when the window or app loses focus.
+// On desktop the same password flows happen in a separate window whose renderer never shares a
+// context with the application. Mobile platforms support only one webview, so password entry is
+// rendered here instead. Reveal is disabled on mobile: there is no second trust domain for a
+// revealed value, so the main renderer never receives one.
 
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
+import PasswordInput from "./PasswordInput";
 import { translate, type Lang, type StringKey } from "./i18n";
 
 type Mode = "unlock" | "create" | "stepup" | "change_password";
@@ -131,11 +131,12 @@ export default function SecureOverlay({
             <label htmlFor="ov-current">
               {mode === "change_password" ? t("current_password") : t("master_password")}
             </label>
-            <input
+            <PasswordInput
               id="ov-current"
-              ref={currentRef}
+              inputRef={currentRef}
               className="input"
-              type="password"
+              showLabel={t("show_password")}
+              hideLabel={t("hide_password")}
               value={current}
               onChange={(e) => setCurrent(e.target.value)}
               autoComplete="off"
@@ -150,10 +151,11 @@ export default function SecureOverlay({
               <label htmlFor="ov-next">
                 {mode === "create" ? t("master_password") : t("new_password")}
               </label>
-              <input
+              <PasswordInput
                 id="ov-next"
                 className="input"
-                type="password"
+                showLabel={t("show_password")}
+                hideLabel={t("hide_password")}
                 value={next}
                 onChange={(e) => setNext(e.target.value)}
                 autoComplete="new-password"
@@ -175,10 +177,11 @@ export default function SecureOverlay({
             </div>
             <div className="field">
               <label htmlFor="ov-confirm">{t("confirm_password")}</label>
-              <input
+              <PasswordInput
                 id="ov-confirm"
                 className="input"
-                type="password"
+                showLabel={t("show_password")}
+                hideLabel={t("hide_password")}
                 value={confirm}
                 onChange={(e) => setConfirm(e.target.value)}
                 autoComplete="new-password"
@@ -200,67 +203,6 @@ export default function SecureOverlay({
             disabled={busy || (mode === "create" ? !next : !current)}
           >
             {t("continue")}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/** The revealed value, drawn to a canvas for the same reason as on desktop. */
-export function RevealOverlay({
-  value,
-  expiresAt,
-  lang,
-  onClose,
-}: {
-  value: string;
-  expiresAt: number;
-  lang: Lang;
-  onClose: () => void;
-}) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const t = (key: StringKey) => translate(lang, key);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    const dpr = window.devicePixelRatio || 1;
-    const rect = canvas.getBoundingClientRect();
-    canvas.width = Math.max(1, Math.floor(rect.width * dpr));
-    canvas.height = Math.max(1, Math.floor(rect.height * dpr));
-    ctx.scale(dpr, dpr);
-    ctx.clearRect(0, 0, rect.width, rect.height);
-    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--text").trim();
-    ctx.font = '13px ui-monospace, "JetBrains Mono", monospace';
-    ctx.textBaseline = "middle";
-    ctx.fillText(value, 14, rect.height / 2, rect.width - 28);
-  }, [value]);
-
-  useEffect(() => {
-    const remaining = Math.max(1000, expiresAt - Date.now());
-    const timer = window.setTimeout(onClose, Math.min(remaining, 120_000));
-    const hide = () => onClose();
-    window.addEventListener("blur", hide);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("blur", hide);
-    };
-  }, [expiresAt, onClose]);
-
-  return (
-    <div className="backdrop" role="dialog" aria-modal="true">
-      <div className="modal secure-card">
-        <div className="modal-head">
-          <h2 className="secure-title">{t("reveal")}</h2>
-        </div>
-        <p className="secure-sub">{t("reveal_warning")}</p>
-        <canvas ref={canvasRef} className="secure-canvas" aria-hidden="true" />
-        <div className="modal-actions">
-          <button className="btn" onClick={onClose}>
-            {t("close")}
           </button>
         </div>
       </div>

@@ -708,21 +708,13 @@ impl App {
         if !workspace::exists(&self.db, ws_id)? {
             return Err(ApiWallError::NotFound);
         }
-        let caps = registry::capabilities_for(&input.provider_id);
-        let profile = if input.provider_id.starts_with("custom:") {
-            Some(custom_profile(
-                &self.db,
-                &sealer,
-                ws_id,
-                &input.provider_id,
-            )?)
-        } else {
-            None
-        };
-        if registry::adapter_for(&input.provider_id, profile).is_none() {
-            return Err(ApiWallError::invalid_input("unknown provider"));
+        let provider_id = input.provider_id.trim().to_string();
+        if provider_id.len() > 128 || provider_id.chars().any(|c| c.is_control()) {
+            return Err(ApiWallError::invalid_input("invalid provider name"));
         }
-        let _ = caps;
+        if provider_id.starts_with("custom:") {
+            custom_profile(&self.db, &sealer, ws_id, &provider_id)?;
+        }
 
         let now = apiwall_core::now_millis();
         let id = apiwall_core::new_id();
@@ -769,7 +761,7 @@ impl App {
             )
         };
         write_meta("label", input.label.trim())?;
-        write_meta("provider_ref", &input.provider_id)?;
+        write_meta("provider_ref", &provider_id)?;
         if let Some(d) = input.description.as_deref() {
             write_meta("description", d)?;
         }
@@ -1000,17 +992,21 @@ impl App {
             .ok()
             .flatten()
         };
-        let provider_id = get("provider_ref").unwrap_or_else(|| "unknown".into());
+        let provider_id = get("provider_ref").unwrap_or_default();
         let custom = if provider_id.starts_with("custom:") {
             custom_profile(&self.db, sealer, ws, &provider_id).ok()
         } else {
             None
         };
-        let provider_name = custom
-            .as_ref()
-            .map(|profile| profile.display_name.clone())
-            .or_else(|| registry::service_display_name(&provider_id))
-            .unwrap_or_else(|| provider_id.clone());
+        let provider_name = if provider_id.trim().is_empty() {
+            String::new()
+        } else {
+            custom
+                .as_ref()
+                .map(|profile| profile.display_name.clone())
+                .or_else(|| registry::service_display_name(&provider_id))
+                .unwrap_or_else(|| provider_id.clone())
+        };
         let capabilities = match &custom {
             Some(profile) => registry::adapter_for(&provider_id, Some(profile.clone()))
                 .map(|adapter| adapter.capabilities()),
@@ -1267,7 +1263,7 @@ impl App {
                 &row.id.to_string(),
                 "provider_ref",
             )?
-            .ok_or_else(|| ApiWallError::storage("credential has no provider reference"))?;
+            .unwrap_or_default();
             let base_url = meta::get(
                 &self.db,
                 &sealer,
@@ -1301,23 +1297,61 @@ impl App {
             Some(profile) => profile.network_policy(),
             None => network,
         };
-        let adapter = registry::adapter_for(&provider_id, profile)
-            .ok_or_else(|| ApiWallError::invalid_input("unknown provider"))?;
-
-        let cfg = AdapterConfig {
-            base_url,
-            policy: network,
-            ..AdapterConfig::default()
-        };
-        let ctx = AdapterCtx::new(&cfg, apiwall_core::now_millis(), false)
-            .map_err(|_| ApiWallError::internal("could not build the HTTP client"))?;
-        let material = CredentialMaterial::new(&secret, adapter.auth_scheme(), adapter.key());
-
+        let adapter = registry::adapter_for(&provider_id, profile);
         let started = apiwall_core::now_millis();
-        let outcome = adapter.validate_credential(&ctx, &material, &cfg).await;
-        let finished = apiwall_core::now_millis();
+        let mut finished = started;
+        let mut usage_now = started;
+        let mut usage_points: Vec<monitoring::UsagePoint> = Vec::new();
+        let outcome_tuple = if let Some(adapter) = adapter.as_ref() {
+            let cfg = AdapterConfig {
+                base_url,
+                policy: network,
+                ..AdapterConfig::default()
+            };
+            let ctx = AdapterCtx::new(&cfg, apiwall_core::now_millis(), false)
+                .map_err(|_| ApiWallError::internal("could not build the HTTP client"))?;
+            let material = CredentialMaterial::new(&secret, adapter.auth_scheme(), adapter.key());
 
-        let (status, connectivity, auth_outcome, detail, http_status, identity, scope_hint, state) =
+            let outcome = adapter.validate_credential(&ctx, &material, &cfg).await;
+            finished = apiwall_core::now_millis();
+
+            // Usage/balance snapshot. This is deliberately best-effort: a provider that cannot
+            // answer, or a snapshot that cannot be written, must never turn a successful
+            // validation into a failure. A missing number is honest; a broken validate is not.
+            let usage_outcome = adapter.quota(&ctx, &material, &cfg).await;
+            if let CapabilityResult::Value(quota) = &usage_outcome {
+                let now = apiwall_core::now_millis();
+                usage_now = now;
+                let window_end = quota.resets_at.unwrap_or(now);
+                let source = adapter.key().to_string();
+                // The main row is the number the user actually wants. When an adapter reports
+                // only a ceiling and no consumption, the main row is omitted instead of being
+                // filled with a zero that would look like "nothing used".
+                if let Some(used) = quota.used {
+                    usage_points.push(monitoring::UsagePoint {
+                        metric: quota.metric.clone(),
+                        value: Some(used),
+                        unit: quota.unit.clone(),
+                        window_start: now,
+                        window_end,
+                        granularity: "point".to_string(),
+                        source: source.clone(),
+                    });
+                }
+                // The ceiling travels as its own metric so neither number overwrites the other.
+                if let Some(limit) = quota.limit {
+                    usage_points.push(monitoring::UsagePoint {
+                        metric: format!("{}_limit", quota.metric),
+                        value: Some(limit),
+                        unit: quota.unit.clone(),
+                        window_start: now,
+                        window_end,
+                        granularity: "point".to_string(),
+                        source,
+                    });
+                }
+            }
+
             match outcome {
                 CapabilityResult::Value(info) => (
                     CredentialStatus::Valid,
@@ -1405,7 +1439,21 @@ impl App {
                         "failed",
                     )
                 }
-            };
+            }
+        } else {
+            (
+                CredentialStatus::Unknown,
+                ConnectivityOutcome::Skipped,
+                AuthOutcome::Unknown,
+                "validation is not available for this provider".to_string(),
+                None,
+                None,
+                None,
+                "not_exposed",
+            )
+        };
+        let (status, connectivity, auth_outcome, detail, http_status, identity, scope_hint, state) =
+            outcome_tuple;
 
         // An expired credential is reported as expired regardless of what the provider said.
         let settings = self.settings();
@@ -1432,45 +1480,9 @@ impl App {
             },
         )?;
 
-        // Usage/balance snapshot. This is deliberately best-effort: a provider that cannot
-        // answer, or a snapshot that cannot be written, must never turn a successful
-        // validation into a failure. A missing number is honest; a broken validate is not.
-        let usage_outcome = adapter.quota(&ctx, &material, &cfg).await;
-        if let CapabilityResult::Value(quota) = &usage_outcome {
-            let now = apiwall_core::now_millis();
-            let window_end = quota.resets_at.unwrap_or(now);
-            let source = adapter.key().to_string();
-            let mut points = Vec::new();
-            // The main row is the number the user actually wants. When an adapter reports
-            // only a ceiling and no consumption, the main row is omitted instead of being
-            // filled with a zero that would look like "nothing used".
-            if let Some(used) = quota.used {
-                points.push(monitoring::UsagePoint {
-                    metric: quota.metric.clone(),
-                    value: Some(used),
-                    unit: quota.unit.clone(),
-                    window_start: now,
-                    window_end,
-                    granularity: "point".to_string(),
-                    source: source.clone(),
-                });
-            }
-            // The ceiling travels as its own metric so neither number overwrites the other.
-            if let Some(limit) = quota.limit {
-                points.push(monitoring::UsagePoint {
-                    metric: format!("{}_limit", quota.metric),
-                    value: Some(limit),
-                    unit: quota.unit.clone(),
-                    window_start: now,
-                    window_end,
-                    granularity: "point".to_string(),
-                    source,
-                });
-            }
-            if !points.is_empty() {
-                if let Err(e) = monitoring::record_usage(&self.db, cred_id, &points, now) {
-                    tracing::warn!(credential = %cred_id, "usage snapshot was not stored: {e}");
-                }
+        if !usage_points.is_empty() {
+            if let Err(e) = monitoring::record_usage(&self.db, cred_id, &usage_points, usage_now) {
+                tracing::warn!(credential = %cred_id, "usage snapshot was not stored: {e}");
             }
         }
 

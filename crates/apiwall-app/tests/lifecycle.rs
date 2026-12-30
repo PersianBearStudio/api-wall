@@ -111,16 +111,16 @@ fn credentials_round_trip_and_secrets_stay_out_of_views() {
 }
 
 #[test]
-fn create_credential_refuses_an_unknown_provider() {
+fn create_credential_accepts_manual_or_blank_provider() {
     let dir = TempDir::new().unwrap();
     let app = vault(&dir);
     let ws = app.list_workspaces().unwrap()[0].id.clone();
-    let err = app
+    let manual = app
         .create_credential(CredentialInput {
-            workspace_id: ws,
-            provider_id: "nonesuch-provider".into(),
+            workspace_id: ws.clone(),
+            provider_id: "  nonesuch-provider  ".into(),
             kind: "api_key".into(),
-            label: "should not exist".into(),
+            label: "manual provider".into(),
             description: None,
             environment: None,
             expires_at: None,
@@ -128,14 +128,110 @@ fn create_credential_refuses_an_unknown_provider() {
             requires_reauth: None,
             fields: vec![FieldInput {
                 name: "api_key".into(),
-                value: "sk-never-stored".into(),
+                value: "sk-manual-provider".into(),
+            }],
+            tags: vec![],
+        })
+        .unwrap();
+    let blank = app
+        .create_credential(CredentialInput {
+            workspace_id: ws,
+            provider_id: "   ".into(),
+            kind: "api_key".into(),
+            label: "no provider".into(),
+            description: None,
+            environment: None,
+            expires_at: None,
+            rotate_after_days: None,
+            requires_reauth: None,
+            fields: vec![FieldInput {
+                name: "api_key".into(),
+                value: "sk-no-provider".into(),
+            }],
+            tags: vec![],
+        })
+        .unwrap();
+    let views = app.list_credentials(None, None).unwrap();
+    assert_eq!(views.len(), 2);
+    let manual_view = views.iter().find(|v| v.id == manual).unwrap();
+    assert_eq!(manual_view.provider_id, "nonesuch-provider");
+    assert_eq!(manual_view.provider_name, "nonesuch-provider");
+    assert!(manual_view.capabilities.is_none());
+    let blank_view = views.iter().find(|v| v.id == blank).unwrap();
+    assert_eq!(blank_view.provider_id, "");
+    assert_eq!(blank_view.provider_name, "");
+    assert!(blank_view.capabilities.is_none());
+}
+
+#[test]
+fn a_custom_provider_id_still_requires_its_profile() {
+    let dir = TempDir::new().unwrap();
+    let app = vault(&dir);
+    let ws = app.list_workspaces().unwrap()[0].id.clone();
+    let err = app
+        .create_credential(CredentialInput {
+            workspace_id: ws,
+            provider_id: "custom:missing".into(),
+            kind: "api_key".into(),
+            label: "missing profile".into(),
+            description: None,
+            environment: None,
+            expires_at: None,
+            rotate_after_days: None,
+            requires_reauth: None,
+            fields: vec![FieldInput {
+                name: "api_key".into(),
+                value: "sk-custom-missing".into(),
             }],
             tags: vec![],
         })
         .err()
         .unwrap();
     assert!(matches!(err, ApiWallError::InvalidInput(_)));
-    assert_eq!(app.list_credentials(None, None).unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn validation_without_an_adapter_is_recorded_as_not_exposed() {
+    let dir = TempDir::new().unwrap();
+    let app = vault(&dir);
+    let ws = app.list_workspaces().unwrap()[0].id.clone();
+    let id = app
+        .create_credential(CredentialInput {
+            workspace_id: ws,
+            provider_id: "".into(),
+            kind: "api_key".into(),
+            label: "manual key".into(),
+            description: None,
+            environment: None,
+            expires_at: None,
+            rotate_after_days: None,
+            requires_reauth: None,
+            fields: vec![FieldInput {
+                name: "api_key".into(),
+                value: "sk-manual-validation".into(),
+            }],
+            tags: vec![],
+        })
+        .unwrap();
+    let outcome = app
+        .validate_credential(&id, apiwall_providers::NetworkPolicy::default())
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, "unknown");
+    assert_eq!(outcome.connectivity, "skipped");
+    assert_eq!(outcome.auth, "unknown");
+    assert_eq!(
+        outcome.detail,
+        "validation is not available for this provider"
+    );
+    assert_eq!(outcome.capability_state, "not_exposed");
+    let history = app.validation_history(&id, 10).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].outcome, "unknown");
+    assert_eq!(history[0].connectivity, "skipped");
+    let view = app.get_credential(&id).unwrap();
+    assert_eq!(view.status, "unknown");
+    assert!(view.last_validated_at.is_some());
 }
 
 #[test]
@@ -532,10 +628,7 @@ fn a_second_process_cannot_open_the_same_vault() {
     let path = dir.path().join("vault.db");
     let _app = App::create_with_params(&path, PASSWORD, KdfParams::fast_for_tests()).unwrap();
     let err = App::open(&path).err().unwrap();
-    assert!(matches!(
-        err,
-        ApiWallError::Conflict(_) | ApiWallError::Storage(_)
-    ));
+    assert!(matches!(err, ApiWallError::VaultInUse));
 }
 
 /// The usage panel reads through `credential_usage`, not through raw SQL. This test writes

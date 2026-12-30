@@ -128,7 +128,7 @@ cannot see any name, note, tag, provider, or key. This trade-off is documented r
 | Feature | What it does |
 |---|---|
 | **Copy** | Puts the key on the clipboard. The clipboard is cleared automatically after about 30 seconds, and only if nothing else has replaced it in the meantime. |
-| **Reveal** | Shows the key on screen for a short time. It always asks you to type your master password again first. You can turn reveal off entirely in Settings. |
+| **Reveal** | Shows the key on screen for a short time (desktop only — Android has no reveal). It always asks you to type your master password again first. You can turn reveal off entirely in Settings. |
 | **Provider checks** | Ask a service whether a key still works. The answer is reported as one of: valid, expiring soon, expired, invalid, limited permissions, rate limited, unreachable, or provider error. |
 | **Check history** | Every check is recorded, so you can see when a key last worked. |
 | **Background validation** | An optional switch in Settings that re-checks your keys on a schedule while the vault is unlocked and the app is open. Off by default; each key can be excluded; skipped in offline mode. |
@@ -158,7 +158,10 @@ if your token has the right permissions. API Wall shows you which is which inste
 
 - **English and Persian**, with proper right-to-left layout (not just translated words — the whole
   interface mirrors).
-- **Dark and light** appearance.
+- **Dark and light** appearance. Dark mode styles every control, including dropdowns and date
+  fields, so no light native widgets appear on dark surfaces.
+- **Settings** keeps its **Save** button pinned at the top while you scroll.
+- **Password fields** have an eye button to show or hide what you typed.
 - **Keyboard friendly**: everything can be reached without a mouse, and controls are labelled for
   screen readers.
 - **Runs on Linux, Windows and Android** from the same source.
@@ -185,10 +188,10 @@ There are two formats. Pick one — you do not need both.
 2. Open a terminal in the folder where you downloaded it, and run:
 
 ```bash
-sudo apt install ./api-wall-0.3.0-linux-amd64.deb
+sudo apt install ./api-wall-0.3.1-linux-amd64.deb
 ```
 
-Replace `0.3.0` with the version you downloaded. The `./` at the start matters: it tells `apt` to
+Replace `0.3.1` with the version you downloaded. The `./` at the start matters: it tells `apt` to
 install the file in this folder rather than searching the internet for a package with that name.
 
 3. Start it from your applications menu (**API Wall**), or from a terminal:
@@ -206,13 +209,13 @@ and no administrator password.
 2. Make it executable. In a terminal, in the folder you downloaded it to:
 
 ```bash
-chmod +x api-wall-0.3.0-linux-x86_64.AppImage
+chmod +x api-wall-0.3.1-linux-x86_64.AppImage
 ```
 
 3. Run it:
 
 ```bash
-./api-wall-0.3.0-linux-x86_64.AppImage
+./api-wall-0.3.1-linux-x86_64.AppImage
 ```
 
 If you would like it in your applications menu, use a tool such as **AppImageLauncher**, or create
@@ -230,7 +233,7 @@ sudo apt install libfuse2
 or run the AppImage without FUSE:
 
 ```bash
-./api-wall-0.3.0-linux-x86_64.AppImage --appimage-extract-and-run
+./api-wall-0.3.1-linux-x86_64.AppImage --appimage-extract-and-run
 ```
 
 ### Before the interface appears
@@ -366,9 +369,9 @@ list of keys; the right is a details panel.
 
 1. Click **+ Add credential**.
 2. Give it a **label**. This is the name you will recognise it by, for example `OpenAI production`.
-3. Choose the **provider** from the list.
+3. Choose the **provider**, or leave it on **Detect automatically** and paste the key first: API Wall inspects the key prefix locally and picks the service when it recognises it. You can also choose **Enter manually…** to type any name, or **No provider** to leave it blank. The provider is never required.
 4. Choose which **workspace** it belongs in.
-5. Paste your key into the value box. The box hides what you type.
+5. Paste your key into the value box. The box hides what you type; use the eye button to show or hide it while typing.
    - When you paste, API Wall removes stray spaces and line breaks at the ends, which is almost
      always what you want. The key itself is stored exactly as you pasted it otherwise.
 6. Optionally add a description, an environment like `prod`, some tags, and an expiry date.
@@ -396,7 +399,7 @@ The credential appears in the list with a grey dot, meaning "not checked yet".
 
 ### Step 5 — Look at a key on screen (optional)
 
-If you need to *read* a key rather than paste it:
+If you need to *read* a key rather than paste it (desktop only — Android has no reveal because its single web view cannot isolate a revealed value; use **Copy** there instead):
 
 1. Click **Reveal**.
 2. Type your **master password** again. This is deliberate: it proves that a person is sitting
@@ -521,9 +524,10 @@ We would rather you knew these than believed something untrue:
 - **You being tricked.** If someone persuades you to reveal a key, no software can stop that.
 - **A malicious provider.** To check a key, we have to send it to the service it belongs to. That
   service is trusted by definition, because it issued the key.
-- **Android's weaker isolation.** On Android the reveal screen shares the application's single
-  web view, so a revealed key is in the same process as the rest of the interface. On Linux and
-  Windows, reveal happens in a separate window with its own renderer.
+- **Android has no reveal.** Reveal is desktop-only, because Android's single web view cannot
+  hold a revealed value in a separate trust domain. Use **Copy** on Android; the clip is marked
+  sensitive to the operating system, though other apps can still read the clipboard while the
+  key is on it. On Linux and Windows, reveal happens in a separate window with its own renderer.
 
 ### What we do claim
 
@@ -544,12 +548,14 @@ We would rather you knew these than believed something untrue:
 - **Android:** force-stop the app and open it again. If it stays blank, your device's WebView may
   be out of date; update "Android System WebView" from the Play Store.
 
-### "This vault is already open in another API Wall process"
+### "Vault is already open"
 
 The application refuses to open the same vault file twice at once, to prevent two copies of the
-same keys fighting over the file. Close the other window. If you are certain none is open, a
-previous run may have crashed: restart your computer, or delete the `.lock` file sitting next to
-the vault file.
+same keys fighting over the file. API Wall shows which process is holding the vault. If it is
+another API Wall process, the dialog offers **Close the other API Wall process**; after it closes,
+API Wall opens the vault again and still asks for your master password. If the blocking program
+is not API Wall, close it yourself and press **Try again**. If no process is running and a previous
+run crashed, restart your computer, or delete the `.lock` file sitting next to the vault file.
 
 ### I cannot find my vault file
 
@@ -583,7 +589,7 @@ starting the real application. This is not API Wall misbehaving. Either answer t
 file), or remove AppImageLauncher, or run the AppImage's contents directly:
 
 ```bash
-./api-wall-0.3.0-linux-x86_64.AppImage --appimage-extract
+./api-wall-0.3.1-linux-x86_64.AppImage --appimage-extract
 ./squashfs-root/AppRun
 ```
 
@@ -635,15 +641,18 @@ handing an encrypted blob to a cloud provider, and you will be unlocking the vau
 at once if you are not careful. A backup file is usually the better answer.
 
 **What if I want to check a key's status on Android?**
-That release has no internet permission, so it cannot. Use the Linux or Windows build with the same
-vault file.
+The Android build requests internet permission for provider checks, so **Validate** works there for
+the built-in providers. Reveal is desktop-only; use **Copy** on Android.
 
 **Does it work with services that are not in the list?**
-You can safely store a key from *any* service — that always works. Automatic checking works for
-the five built-in providers (OpenAI, DeepSeek, NVIDIA NIM, GitHub, Cloudflare) and for custom
-OpenAI-compatible profiles you define in the **Providers** page: a display name, base URL, Bearer
-or custom header authentication, and a validation path. Profiles are stored encrypted inside the
-vault, one workspace at a time. A gateway on localhost or a private network, or one that uses
+You can safely store a key from *any* service — the provider field is optional, and you can type
+any name or leave it blank. API Wall can also recognise many services offline from the key's
+prefix or label; choosing one from the list or letting auto-detection fill it in adds its display
+name. Automatic checking works for the five built-in providers (OpenAI, DeepSeek, NVIDIA NIM,
+GitHub, Cloudflare) and for custom OpenAI-compatible profiles you define in the **Providers**
+page: a display name, base URL, Bearer or custom header authentication, and a validation path.
+For a provider with no adapter, validation is recorded as not available rather than failing.
+Profiles are stored encrypted inside the vault, one workspace at a time. A gateway on localhost or a private network, or one that uses
 plain HTTP, needs the profile's explicit private-network/HTTP opt-in; such profiles are badged in
 the list and the opt-in is written to the audit log.
 

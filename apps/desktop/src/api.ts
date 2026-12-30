@@ -118,6 +118,23 @@ export interface ProviderView {
   workspace_id: string | null;
 }
 
+export interface ProviderCandidate {
+  service_id: string;
+  display_name: string;
+  confidence: "confirmed" | "probable";
+  evidence: "host" | "key_prefix" | "name";
+}
+
+export interface ProviderIdentification {
+  candidates: ProviderCandidate[];
+}
+
+export interface LockHolder {
+  pid: number;
+  name: string;
+  is_api_wall: boolean;
+}
+
 export interface CustomProfileInput {
   workspace_id: string;
   id: string;
@@ -230,7 +247,7 @@ export interface Environment {
   version: string;
   platform: string;
   /** Mobile platforms have one webview and no file browser, so the interface hides the path
-   *  field and the secure surface is rendered as an overlay instead of a second window. */
+   *  field and renders the secure surface as an overlay. Reveal is desktop-only. */
   mobile: boolean;
   default_vault_path: string;
 }
@@ -264,6 +281,9 @@ export const api = {
   vaultOpenPath: (path: string) => invoke<VaultInfo>("vault_open_path", { path }),
   vaultInfo: () => invoke<VaultInfo>("vault_info"),
   vaultLock: () => invoke<void>("vault_lock"),
+  vaultLockInfo: (path: string) => invoke<LockHolder | null>("vault_lock_info", { path }),
+  vaultCloseBlockingProcess: (path: string, pid: number) =>
+    invoke<void>("vault_close_blocking_process", { path, pid }),
   changePassword: (current: string, next: string) =>
     invoke<void>("vault_change_password", { current, next }),
 
@@ -293,6 +313,12 @@ export const api = {
     invoke<RevealBeginResult>("secret_reveal_begin", { id, field }),
 
   providerList: () => invoke<ProviderView[]>("provider_list"),
+  providerDetect: (input: { secret?: string; baseUrl?: string; label?: string }) =>
+    invoke<ProviderIdentification>("provider_detect", {
+      secret: input.secret ?? null,
+      baseUrl: input.baseUrl ?? null,
+      label: input.label ?? null,
+    }),
   pickOpenPath: (purpose: FilePickerPurpose) =>
     invoke<string | null>("pick_open_path", { purpose }),
   pickSavePath: (purpose: Exclude<FilePickerPurpose, "import">, suggestedName?: string) =>
@@ -344,11 +370,6 @@ export const api = {
   secureClose: () => invoke<void>("secure_close"),
 };
 
-export interface RevealPayload {
-  value: string;
-  expires_at: number;
-}
-
 export interface ValidationUpdatedPayload {
   id: string;
   status: string;
@@ -370,10 +391,6 @@ export function onSecureMode(handler: (payload: SecureModePayload) => void): Pro
 
 export function onSecureClose(handler: () => void): Promise<UnlistenFn> {
   return listen<null>("apiwall:secure-close", () => handler());
-}
-
-export function onReveal(handler: (payload: RevealPayload) => void): Promise<UnlistenFn> {
-  return listen<RevealPayload>("apiwall:reveal", (event) => handler(event.payload));
 }
 
 /** Fired by the background scheduler after it finishes validating one credential. */

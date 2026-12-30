@@ -16,6 +16,7 @@ pub mod commands;
 pub mod dialog;
 pub mod scheduler;
 pub mod secure;
+pub mod vault_lock;
 
 use apiwall_app::App;
 use std::sync::{Arc, RwLock};
@@ -78,6 +79,8 @@ pub fn run() {
             commands::default_vault_path,
             commands::vault_info,
             commands::vault_lock,
+            commands::vault_lock_info,
+            commands::vault_close_blocking_process,
             commands::vault_change_password,
             commands::workspace_list,
             commands::workspace_create,
@@ -92,6 +95,7 @@ pub fn run() {
             commands::secret_copy,
             commands::secret_reveal_begin,
             commands::provider_list,
+            commands::provider_detect,
             commands::custom_profile_list,
             commands::custom_profile_create,
             commands::custom_profile_update,

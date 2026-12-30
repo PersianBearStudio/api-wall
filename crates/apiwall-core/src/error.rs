@@ -103,6 +103,9 @@ pub enum ApiWallError {
     #[error("no vault found at that location")]
     VaultNotFound,
 
+    #[error("vault_in_use: this vault is already open in another API Wall process")]
+    VaultInUse,
+
     #[error("the master password is incorrect")]
     InvalidPassword,
 
@@ -207,6 +210,7 @@ mod tests {
             ApiWallError::VaultLocked,
             ApiWallError::VaultExists,
             ApiWallError::VaultNotFound,
+            ApiWallError::VaultInUse,
             ApiWallError::InvalidPassword,
             ApiWallError::UnsupportedVaultFormat {
                 found: 9,

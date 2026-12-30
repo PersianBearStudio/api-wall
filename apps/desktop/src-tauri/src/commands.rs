@@ -92,6 +92,31 @@ pub fn vault_info(state: State<'_, AppState>) -> CmdResult<VaultInfo> {
     app(&state)?.info().map_err(err)
 }
 
+/// Find the process holding a vault's advisory lock, if one exists. Used only to explain a
+/// `vault_in_use` error and to offer closing another API Wall process; never mutates anything.
+#[tauri::command]
+pub fn vault_lock_info(path: String) -> Option<crate::vault_lock::LockHolder> {
+    if path.trim().is_empty() {
+        return None;
+    }
+    crate::vault_lock::find_holder(std::path::Path::new(&path))
+}
+
+/// Ask another API Wall process holding the vault lock to exit, then wait briefly for the lock
+/// to be released. Any non-API-Wall holder is refused by the helper.
+#[tauri::command]
+pub async fn vault_close_blocking_process(path: String, pid: i64) -> CmdResult<()> {
+    let vault = std::path::PathBuf::from(path);
+    crate::vault_lock::close_holder(&vault, pid)?;
+    for _ in 0..20 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        if crate::vault_lock::find_holder(&vault).is_none() {
+            return Ok(());
+        }
+    }
+    Err("the blocking API Wall process did not exit".into())
+}
+
 #[tauri::command]
 pub fn vault_lock(state: State<'_, AppState>, app_handle: AppHandle) -> CmdResult<()> {
     if let Ok(app) = state.get() {
@@ -223,6 +248,21 @@ pub fn provider_list(state: State<'_, AppState>) -> CmdResult<Vec<apiwall_app::P
     app(&state)?.list_providers().map_err(err)
 }
 
+/// Offline service identification from a secret prefix, a base URL, or a label. Nothing leaves
+/// the machine and only metadata is returned.
+#[tauri::command]
+pub fn provider_detect(
+    secret: Option<String>,
+    base_url: Option<String>,
+    label: Option<String>,
+) -> CmdResult<apiwall_providers::detect::Identification> {
+    Ok(apiwall_providers::detect::identify(
+        base_url.as_deref().unwrap_or(""),
+        secret.as_deref(),
+        label.as_deref(),
+    ))
+}
+
 #[tauri::command]
 pub fn custom_profile_list(
     state: State<'_, AppState>,
@@ -300,6 +340,9 @@ pub fn secret_reveal_begin(
     id: String,
     field: String,
 ) -> CmdResult<RevealBegin> {
+    if !secure::reveal_supported() {
+        return Err("reveal is not available on this platform".into());
+    }
     let app = app(&state)?;
     let settings = app.settings();
     if !settings.reveal_enabled {
@@ -444,15 +487,14 @@ pub fn import_apply(
     let mut imported = 0;
     let mut skipped = 0;
     for item in items {
-        let Some(provider) = import::resolve_provider(&item) else {
-            tracing::warn!(
+        let provider = import::resolve_provider(&item).unwrap_or_default();
+        if provider.is_empty() {
+            tracing::info!(
                 item = %item.label,
                 hint = item.provider_hint.as_deref().unwrap_or("none"),
-                "import skipped: no known service to file this key under"
+                "import: no provider detected; storing the key without one"
             );
-            skipped += 1;
-            continue;
-        };
+        }
         let input = CredentialInput {
             workspace_id: workspace_id.clone(),
             provider_id: provider,
@@ -506,6 +548,9 @@ pub fn secure_begin(
     path: Option<String>,
 ) -> CmdResult<()> {
     let parsed = SecureMode::parse(&mode).ok_or_else(|| "unknown secure mode".to_string())?;
+    if parsed == SecureMode::StepUp && !secure::reveal_supported() {
+        return Err("reveal is not available on this platform".into());
+    }
     *secure_state.mode.lock().unwrap_or_else(|e| e.into_inner()) = parsed.clone();
     *secure_state
         .context
@@ -558,6 +603,9 @@ pub async fn secure_submit(
         // fields; reaching this arm would mean an interface bug.
         SecureMode::ChangePassword => Err("use the change password form".into()),
         SecureMode::StepUp => {
+            if !secure::reveal_supported() {
+                return Err("reveal is not available on this platform".into());
+            }
             let app = state.get().map_err(|_| "no vault is open".to_string())?;
             let until = app.authenticate_step_up(&password).map_err(err)?;
             let pending = secure_state
@@ -654,4 +702,25 @@ pub fn secure_close(app_handle: AppHandle, secure_state: State<'_, SecureState>)
         .unwrap_or_else(|e| e.into_inner()) = None;
     secure::hide(&app_handle);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_detect_command_is_offline_and_ranked() {
+        let found = provider_detect(None, Some("https://api.deepseek.com".into()), None).unwrap();
+        assert_eq!(found.best().unwrap().service_id, "deepseek");
+        let found = provider_detect(Some("sk-ant-api03-xyz".into()), None, None).unwrap();
+        assert_eq!(found.best().unwrap().service_id, "anthropic");
+        assert!(provider_detect(None, None, Some("my key".into()))
+            .unwrap()
+            .is_unknown());
+    }
+
+    #[test]
+    fn vault_lock_info_without_a_path_reports_nothing() {
+        assert!(vault_lock_info(String::new()).is_none());
+    }
 }

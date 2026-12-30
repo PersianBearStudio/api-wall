@@ -114,28 +114,49 @@ pub fn detect(path: &Path) -> Result<Format> {
 
 /// The provider an imported item may be stored under, using one rule for the whole application.
 ///
-/// A hint is accepted only when the provider registry would accept it too, so the import path
-/// and `App::create_credential` cannot disagree. `None` means "do not create the credential":
-/// there is no silent default, because a key filed under the wrong service is a credential the
-/// user cannot find there and the wrong service would be handed its secret.
+/// A hint is accepted when the provider registry knows it (an adapter or a recognised service).
+/// Otherwise the local detector gets a chance to identify the service from the label and the
+/// secret prefix; the secret never leaves the process. `None` means no service could be
+/// identified: there is no silent default, and the import command stores such keys without a
+/// provider rather than guessing one.
 pub fn resolve_provider(item: &ImportedItem) -> Option<String> {
-    let hint = item.provider_hint.as_deref()?.trim();
-    if hint.is_empty() {
-        return None;
+    if let Some(hint) = item
+        .provider_hint
+        .as_deref()
+        .map(str::trim)
+        .filter(|hint| !hint.is_empty())
+    {
+        if apiwall_providers::registry::adapter_for(hint, None).is_some()
+            || apiwall_providers::services::find(hint).is_some()
+        {
+            return Some(hint.to_string());
+        }
     }
-    apiwall_providers::registry::adapter_for(hint, None)?;
-    Some(hint.to_string())
+    let secret = item.fields.iter().find_map(|(name, value)| {
+        let lower = name.to_ascii_lowercase();
+        (lower.contains("key")
+            || lower.contains("token")
+            || lower.contains("secret")
+            || lower.contains("password"))
+        .then_some(value.as_str())
+    });
+    apiwall_providers::detect::identify("", secret, Some(&item.label))
+        .best()
+        .map(|candidate| candidate.service_id.clone())
 }
 
-/// Guess a provider from a variable name such as `OPENAI_API_KEY`.
-fn provider_hint(name: &str) -> Option<String> {
-    let lower = name.to_ascii_lowercase();
+/// Guess a provider from a variable name such as `OPENAI_API_KEY`, then from the secret's
+/// documented prefix when the name says nothing.
+fn hint_for(label: &str, secret: Option<&str>) -> Option<String> {
+    let lower = label.to_ascii_lowercase();
     for candidate in ["openai", "deepseek", "nvidia", "github", "cloudflare"] {
         if lower.contains(candidate) {
             return Some(candidate.to_string());
         }
     }
-    None
+    apiwall_providers::detect::identify("", secret, Some(label))
+        .best()
+        .map(|candidate| candidate.service_id.clone())
 }
 
 pub fn parse(path: &Path) -> Result<Vec<ImportedItem>> {
@@ -172,7 +193,7 @@ fn parse_dotenv(text: &str) -> Vec<ImportedItem> {
         if value.is_empty() {
             continue;
         }
-        let hint = provider_hint(name);
+        let hint = hint_for(name, Some(&value));
         items.push(ImportedItem {
             label: name.to_string(),
             fields: vec![("api_key".to_string(), value)],
@@ -217,8 +238,9 @@ fn parse_csv(text: &str) -> Result<Vec<ImportedItem>> {
         if label.is_empty() || value.is_empty() {
             continue;
         }
+        let hint = hint_for(&label, Some(&value));
         out.push(ImportedItem {
-            provider_hint: provider_hint(&label),
+            provider_hint: hint,
             label,
             fields: vec![("api_key".into(), value)],
         });
@@ -244,10 +266,11 @@ fn parse_json(text: &str) -> Result<Vec<ImportedItem>> {
                     .or_else(|| entry.get("secret"))
                     .and_then(|v| v.as_str());
                 if let Some(secret) = secret {
+                    let hint = hint_for(label, Some(secret));
                     out.push(ImportedItem {
                         label: label.to_string(),
                         fields: vec![("api_key".into(), secret.to_string())],
-                        provider_hint: provider_hint(label),
+                        provider_hint: hint,
                     });
                 }
             }
@@ -255,8 +278,9 @@ fn parse_json(text: &str) -> Result<Vec<ImportedItem>> {
         serde_json::Value::Object(map) => {
             for (k, v) in map {
                 if let Some(secret) = v.as_str() {
+                    let hint = hint_for(&k, Some(secret));
                     out.push(ImportedItem {
-                        provider_hint: provider_hint(&k),
+                        provider_hint: hint,
                         label: k.clone(),
                         fields: vec![("api_key".into(), secret.to_string())],
                     });
@@ -350,6 +374,18 @@ mod tests {
             resolve_provider(&item_with_hint(Some("deepseek"))),
             Some("deepseek".to_string())
         );
+        assert_eq!(
+            resolve_provider(&item_with_hint(Some("stripe"))),
+            Some("stripe".to_string())
+        );
+    }
+
+    #[test]
+    fn a_secret_prefix_can_identify_an_item_without_a_hint() {
+        let mut item = item_with_hint(None);
+        item.label = "billing".into();
+        item.fields = vec![("api_key".into(), "sk-ant-api03-xyz".into())];
+        assert_eq!(resolve_provider(&item), Some("anthropic".to_string()));
     }
 
     #[test]

@@ -11,6 +11,7 @@
 }
 
 [data-theme="dark"] {
+  color-scheme: dark;
   --bg: #0a0c10;
   --bg-elev: #11151c;
   --bg-elev-2: #161b24;
@@ -32,6 +33,7 @@
 }
 
 [data-theme="light"] {
+  color-scheme: light;
   --bg: #f6f7fa;
   --bg-elev: #ffffff;
   --bg-elev-2: #f1f3f8;
@@ -60,6 +62,8 @@ html, body, #root { height: 100%; margin: 0; }
 body {
   background: var(--bg);
   color: var(--text);
+  accent-color: var(--accent);
+  scrollbar-color: var(--border-strong) transparent;
   font-family: var(--font-latin);
   font-size: 14px;
   line-height: 1.5;
@@ -156,6 +160,60 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
 }
 .input:focus, .select:focus, .textarea:focus { border-color: var(--accent); outline: none; }
 .textarea { resize: vertical; min-block-size: 64px; }
+.input::placeholder, .textarea::placeholder { color: var(--text-faint); }
+.input:disabled { opacity: 0.7; }
+
+/* Native selects otherwise paint a white control with light text in dark mode. */
+.select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-inline-end: 32px;
+  background-color: var(--bg);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%2398a3b6' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 11px center;
+}
+html[dir="rtl"] .select { background-position: left 11px center; }
+.select option { background-color: var(--bg-elev); color: var(--text); }
+
+.password-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+.password-field > .input { padding-inline-end: 40px; }
+.password-toggle {
+  position: absolute;
+  inset-inline-end: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 32px;
+  block-size: 30px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.password-toggle:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
+
+.settings-bar {
+  position: sticky;
+  top: -10px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 6px 10px;
+  margin-block-end: 14px;
+  background: var(--bg);
+  border-block-end: 1px solid var(--border);
+}
 
 .field { display: flex; flex-direction: column; gap: 6px; margin-block-end: 14px; }
 .field > label { font-size: 12px; font-weight: 600; color: var(--text-dim); }

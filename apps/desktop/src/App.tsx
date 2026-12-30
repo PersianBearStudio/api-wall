@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, onReveal, onSecureClose, onSecureMode, onUnlocked, onValidationUpdated } from "./api";
-import SecureOverlay, { RevealOverlay } from "./SecureOverlay";
+import { api, onSecureClose, onSecureMode, onUnlocked, onValidationUpdated } from "./api";
+import PasswordInput from "./PasswordInput";
+import SecureOverlay from "./SecureOverlay";
 import UsageCard from "./UsageCard";
 import type {
   AuditVerifyView,
@@ -9,6 +10,8 @@ import type {
   CustomProfileView,
   Environment,
   ImportPreview,
+  LockHolder,
+  ProviderCandidate,
   ProviderView,
   Settings,
   ValidationRun,
@@ -89,6 +92,17 @@ function fileNameOf(path: string): string {
   return path.split(/[\\/]/).pop() ?? "";
 }
 
+function errorText(e: unknown): string {
+  return typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
+}
+
+interface LockConflict {
+  path: string;
+  holder: LockHolder | null;
+  closing: boolean;
+  error: boolean;
+}
+
 export default function App() {
   const [env, setEnv] = useState<Environment | null>(null);
   const [info, setInfo] = useState<VaultInfo | null>(null);
@@ -110,7 +124,7 @@ export default function App() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   /** The secure surface, when this platform renders it as an overlay rather than a window. */
   const [secureOverlay, setSecureOverlay] = useState<{ mode: string; label: string | null } | null>(null);
-  const [revealed, setRevealed] = useState<{ value: string; expires_at: number } | null>(null);
+  const [lockConflict, setLockConflict] = useState<LockConflict | null>(null);
   const toastSeq = useRef(1);
   /** The secure overlay is a mobile-only affordance; see the listener effect below. */
   const isMobileRef = useRef(false);
@@ -131,8 +145,7 @@ export default function App() {
 
   const fail = useCallback(
     (e: unknown) => {
-      const message = typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
-      notify(message, true);
+      notify(errorText(e), true);
     },
     [notify],
   );
@@ -201,32 +214,20 @@ export default function App() {
   // these events are addressed to the separate window and never reach this listener.
   useEffect(() => {
     let unlistenMode: (() => void) | undefined;
-    let unlistenReveal: (() => void) | undefined;
     let unlistenClose: (() => void) | undefined;
     onSecureMode((payload) => {
       // Belt and braces: on desktop the secure surface is a separate window, and this renderer
       // must never show a password prompt even if an event were delivered here by mistake.
       if (!isMobileRef.current) return;
-      setRevealed(null);
       setSecureOverlay({ mode: payload.mode, label: payload.label });
     })
       .then((fn) => {
         unlistenMode = fn;
       })
       .catch(() => undefined);
-    onReveal((payload) => {
-      if (!isMobileRef.current) return;
-      setSecureOverlay(null);
-      setRevealed(payload);
-    })
-      .then((fn) => {
-        unlistenReveal = fn;
-      })
-      .catch(() => undefined);
     onSecureClose(() => {
       if (!isMobileRef.current) return;
       setSecureOverlay(null);
-      setRevealed(null);
     })
       .then((fn) => {
         unlistenClose = fn;
@@ -234,7 +235,6 @@ export default function App() {
       .catch(() => undefined);
     return () => {
       unlistenMode?.();
-      unlistenReveal?.();
       unlistenClose?.();
     };
   }, []);
@@ -264,29 +264,21 @@ export default function App() {
 
   const closeSecure = useCallback(() => {
     setSecureOverlay(null);
-    setRevealed(null);
     api.secureClose().catch(() => undefined);
   }, []);
 
-  const secureLayer = (
-    <>
-      {secureOverlay && (
-        <SecureOverlay
-          mode={secureOverlay.mode as "unlock" | "create" | "stepup" | "change_password"}
-          label={secureOverlay.label}
-          lang={lang}
-          vaultPath={vaultPath}
-          onClose={closeSecure}
-          onStateChanged={() => {
-            void refresh().catch(() => undefined);
-            void refreshInfo().catch(() => undefined);
-          }}
-        />
-      )}
-      {revealed && (
-        <RevealOverlay value={revealed.value} expiresAt={revealed.expires_at} lang={lang} onClose={closeSecure} />
-      )}
-    </>
+  const secureLayer = secureOverlay && (
+    <SecureOverlay
+      mode={secureOverlay.mode as "unlock" | "create" | "stepup" | "change_password"}
+      label={secureOverlay.label}
+      lang={lang}
+      vaultPath={vaultPath}
+      onClose={closeSecure}
+      onStateChanged={() => {
+        void refresh().catch(() => undefined);
+        void refreshInfo().catch(() => undefined);
+      }}
+    />
   );
 
   const selected = useMemo(
@@ -298,6 +290,7 @@ export default function App() {
     setBusy(true);
     try {
       const next = await api.vaultOpenPath(vaultPath);
+      setLockConflict(null);
       setInfo(next);
       const cfg = await api.settingsGet();
       setSettings(cfg);
@@ -307,11 +300,55 @@ export default function App() {
         await refresh();
       }
     } catch (e) {
-      fail(e);
+      const message = errorText(e);
+      if (message.includes("vault_in_use")) {
+        const path = vaultPath;
+        setLockConflict({ path, holder: null, closing: false, error: false });
+        api
+          .vaultLockInfo(path)
+          .then((holder) => {
+            setLockConflict((current) =>
+              current && current.path === path ? { ...current, holder: holder ?? null } : current,
+            );
+          })
+          .catch(() => undefined);
+      } else {
+        fail(e);
+      }
     } finally {
       setBusy(false);
     }
   };
+
+  const lockLayer = lockConflict && (
+    <VaultInUseModal
+      t={t}
+      holder={lockConflict.holder}
+      closing={lockConflict.closing}
+      error={lockConflict.error}
+      onClose={() => setLockConflict(null)}
+      onRetry={() => {
+        setLockConflict(null);
+        void openVault();
+      }}
+      onCloseProcess={async () => {
+        if (!lockConflict.holder) return;
+        const { path, holder } = lockConflict;
+        setLockConflict((current) =>
+          current ? { ...current, closing: true, error: false } : current,
+        );
+        try {
+          await api.vaultCloseBlockingProcess(path, holder.pid);
+          setLockConflict(null);
+          await openVault();
+        } catch {
+          setLockConflict((current) =>
+            current ? { ...current, closing: false, error: true } : current,
+          );
+        }
+      }}
+    />
+  );
 
   const createVault = async () => {
     setBusy(true);
@@ -388,8 +425,12 @@ export default function App() {
     setValidating(id);
     try {
       const outcome = await api.credentialValidate(id);
+      const detail =
+        outcome.capability_state === "not_exposed"
+          ? t("validation_not_available")
+          : outcome.detail;
       notify(
-        `${t((STATUS_KEYS[outcome.status] ?? "status_unknown") as StringKey)} — ${outcome.detail}`,
+        `${t((STATUS_KEYS[outcome.status] ?? "status_unknown") as StringKey)} — ${detail}`,
       );
       await refresh();
     } catch (e) {
@@ -515,6 +556,7 @@ export default function App() {
           />
         )}
         {secureLayer}
+        {lockLayer}
         <Toasts items={toasts} />
       </div>
     );
@@ -536,6 +578,7 @@ export default function App() {
           </div>
         </div>
         {secureLayer}
+        {lockLayer}
         <Toasts items={toasts} />
       </div>
     );
@@ -651,7 +694,7 @@ export default function App() {
                       <span className="row-main">
                         <span className="row-title">{c.label}</span>
                         <span className="row-sub">
-                          <span>{c.provider_name}</span>
+                          <span>{c.provider_name || t("no_provider")}</span>
                           {c.environment && <span>· {c.environment}</span>}
                           {c.expires_at && <span>· {t("expires")}: {formatDate(lang, c.expires_at)}</span>}
                           {c.tags.map((tag) => (
@@ -815,7 +858,7 @@ export default function App() {
                 lang={lang}
                 credential={selected}
                 validating={validating === selected.id}
-                revealEnabled={settings?.reveal_enabled ?? false}
+                revealEnabled={(settings?.reveal_enabled ?? false) && !(env?.mobile ?? false)}
                 onCopy={() => copySecret(selected.id, selected.fields[0] ?? "api_key")}
                 onReveal={() => revealSecret(selected.id, selected.fields[0] ?? "api_key")}
                 onValidate={() => validate(selected.id)}
@@ -932,6 +975,7 @@ export default function App() {
       )}
 
       {secureLayer}
+      {lockLayer}
       <Toasts items={toasts} />
     </div>
   );
@@ -948,6 +992,57 @@ function Toasts({ items }: { items: Toast[] }) {
           {x.text}
         </div>
       ))}
+    </div>
+  );
+}
+
+function VaultInUseModal(props: {
+  t: (key: StringKey) => string;
+  holder: LockHolder | null;
+  closing: boolean;
+  error: boolean;
+  onClose: () => void;
+  onCloseProcess: () => void;
+  onRetry: () => void;
+}) {
+  const { t, holder } = props;
+  const canCloseProcess = Boolean(holder?.is_api_wall);
+  return (
+    <div className="backdrop" role="dialog" aria-modal="true">
+      <div className="modal secure-card">
+        <div className="modal-head">
+          <h2 className="secure-title">{t("vault_in_use_title")}</h2>
+        </div>
+        <p className="secure-sub">{t("vault_in_use_message")}</p>
+        {holder && (
+          <p className="note">
+            {t("vault_in_use_holder")}:{" "}
+            <bdi dir="ltr" className="mono">
+              {holder.name} (PID {holder.pid})
+            </bdi>
+          </p>
+        )}
+        <p className="note">
+          {holder && !holder.is_api_wall
+            ? t("vault_in_use_other_process")
+            : t("vault_in_use_guidance")}
+        </p>
+        {props.error && <p className="secure-error">{t("vault_close_failed")}</p>}
+        <div className="modal-actions">
+          <button className="btn" onClick={props.onClose} disabled={props.closing}>
+            {t("close")}
+          </button>
+          {canCloseProcess ? (
+            <button className="btn btn-primary" onClick={props.onCloseProcess} disabled={props.closing}>
+              {props.closing ? t("vault_close_process_wait") : t("vault_close_process")}
+            </button>
+          ) : (
+            <button className="btn btn-primary" onClick={props.onRetry} disabled={props.closing}>
+              {t("try_again")}
+            </button>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
@@ -970,7 +1065,7 @@ function CredentialDetail(props: {
     <>
       <h2>{credential.label}</h2>
       <div className="detail-sub">
-        {credential.provider_name}
+        {credential.provider_name || t("no_provider")}
         {credential.environment ? ` · ${credential.environment}` : ""}
       </div>
 
@@ -1098,7 +1193,12 @@ function CredentialModal(props: {
   const [workspaceId, setWorkspaceId] = useState(
     existing?.workspace_id ?? props.initialWorkspace ?? workspaces[0]?.id ?? "",
   );
-  const [providerId, setProviderId] = useState(existing?.provider_id ?? providers[0]?.id ?? "openai");
+  const [providerId, setProviderId] = useState(existing?.provider_id ?? "");
+  const [providerMode, setProviderMode] = useState<"auto" | "list" | "manual" | "none">("auto");
+  const [manualProvider, setManualProvider] = useState("");
+  const [detected, setDetected] = useState<ProviderCandidate | null>(null);
+  const [detecting, setDetecting] = useState(false);
+  const [detectTried, setDetectTried] = useState(false);
   const [label, setLabel] = useState(existing?.label ?? "");
   const [description, setDescription] = useState(existing?.description ?? "");
   const [environment, setEnvironment] = useState(existing?.environment ?? "");
@@ -1117,6 +1217,54 @@ function CredentialModal(props: {
     }
     return inWorkspace;
   }, [providers, workspaceId, existing]);
+
+  useEffect(() => {
+    if (existing || providerMode !== "auto") return;
+    const secret = fieldValue.trim();
+    if (secret.length < 6) {
+      setDetected(null);
+      setDetectTried(false);
+      setDetecting(false);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      setDetecting(true);
+      setDetectTried(true);
+      api
+        .providerDetect({ secret, label: label.trim() || undefined })
+        .then((result) => {
+          if (cancelled) return;
+          const best = result.candidates[0] ?? null;
+          setDetected(best);
+          setDetecting(false);
+        })
+        .catch(() => {
+          if (!cancelled) setDetecting(false);
+        });
+    }, 400);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      setDetecting(false);
+    };
+  }, [fieldValue, label, providerMode, existing]);
+
+  const detectNow = async () => {
+    const secret = fieldValue.trim();
+    if (!secret) return;
+    setDetecting(true);
+    setDetectTried(true);
+    try {
+      const result = await api.providerDetect({ secret, label: label.trim() || undefined });
+      const best = result.candidates[0] ?? null;
+      setDetected(best);
+    } catch (e) {
+      props.fail(e);
+    } finally {
+      setDetecting(false);
+    }
+  };
 
   const submit = async () => {
     if (!label.trim()) return;
@@ -1137,9 +1285,25 @@ function CredentialModal(props: {
           fields: fieldValue ? [{ name: fieldName, value: fieldValue }] : [],
         });
       } else {
+        let effectiveProvider = "";
+        if (providerMode === "list") {
+          effectiveProvider = providerId;
+        } else if (providerMode === "manual") {
+          effectiveProvider = manualProvider.trim();
+        } else if (providerMode === "auto" && fieldValue.trim()) {
+          try {
+            const result = await api.providerDetect({
+              secret: fieldValue.trim(),
+              label: label.trim() || undefined,
+            });
+            effectiveProvider = result.candidates[0]?.service_id ?? "";
+          } catch {
+            effectiveProvider = "";
+          }
+        }
         await api.credentialCreate({
           workspace_id: workspaceId,
-          provider_id: providerId,
+          provider_id: effectiveProvider,
           kind: "api_key",
           label,
           description,
@@ -1176,19 +1340,85 @@ function CredentialModal(props: {
         <div className="field-row">
           <div className="field">
             <label htmlFor="cm-provider">{t("provider")}</label>
-            <select
-              id="cm-provider"
-              className="select"
-              value={providerId}
-              onChange={(e) => setProviderId(e.target.value)}
-              disabled={Boolean(existing)}
-            >
-              {availableProviders.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.display_name}
-                </option>
-              ))}
-            </select>
+            {existing ? (
+              <input
+                id="cm-provider"
+                className="input"
+                value={existing.provider_name || existing.provider_id || t("no_provider")}
+                disabled
+              />
+            ) : (
+              <>
+                <select
+                  id="cm-provider"
+                  className="select"
+                  value={providerMode === "list" ? providerId : `__${providerMode}__`}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    setDetectTried(false);
+                    setDetected(null);
+                    if (value === "__auto__") {
+                      setProviderMode("auto");
+                      setProviderId("");
+                    } else if (value === "__none__") {
+                      setProviderMode("none");
+                      setProviderId("");
+                    } else if (value === "__manual__") {
+                      setProviderMode("manual");
+                      setProviderId("");
+                    } else {
+                      setProviderMode("list");
+                      setProviderId(value);
+                    }
+                  }}
+                >
+                  <option value="__auto__">{detecting ? t("detecting") : t("provider_auto")}</option>
+                  <option value="__none__">{t("no_provider")}</option>
+                  <option value="__manual__">{t("provider_manual")}</option>
+                  {availableProviders.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.display_name}
+                    </option>
+                  ))}
+                </select>
+                {providerMode === "manual" && (
+                  <input
+                    className="input"
+                    aria-label={t("provider_manual")}
+                    value={manualProvider}
+                    onChange={(e) => setManualProvider(e.target.value)}
+                    placeholder={t("provider_manual_placeholder")}
+                    spellCheck={false}
+                    autoComplete="off"
+                  />
+                )}
+                {providerMode === "auto" && (
+                  <div className="field-row" style={{ alignItems: "center", marginTop: 2 }}>
+                    <span className="field-help" style={{ flex: 1 }}>
+                      {detecting
+                        ? t("detecting")
+                        : detected
+                          ? `${t("provider_detected")}: ${detected.display_name} (${detected.service_id})`
+                          : detectTried
+                            ? t("provider_not_detected")
+                            : t("provider_auto_help")}
+                    </span>
+                    <button
+                      className="btn btn-sm"
+                      type="button"
+                      style={{ flex: "0 0 auto" }}
+                      onClick={detectNow}
+                      disabled={detecting || fieldValue.trim().length < 6}
+                    >
+                      {t("detect_provider")}
+                    </button>
+                  </div>
+                )}
+                {providerMode !== "auto" && (
+                  <span className="field-help">{t("provider_optional_help")}</span>
+                )}
+              </>
+            )}
           </div>
           <div className="field">
             <label htmlFor="cm-ws">{t("workspaces")}</label>
@@ -1199,9 +1429,12 @@ function CredentialModal(props: {
               onChange={(e) => {
                 const next = e.target.value;
                 setWorkspaceId(next);
-                const options = providers.filter((p) => p.is_builtin || p.workspace_id === next);
-                if (!options.some((p) => p.id === providerId)) {
-                  setProviderId(options[0]?.id ?? "openai");
+                if (providerMode === "list") {
+                  const options = providers.filter((p) => p.is_builtin || p.workspace_id === next);
+                  if (!options.some((p) => p.id === providerId)) {
+                    setProviderMode("auto");
+                    setProviderId("");
+                  }
                 }
               }}
               disabled={Boolean(existing)}
@@ -1226,9 +1459,10 @@ function CredentialModal(props: {
               spellCheck={false}
               autoComplete="off"
             />
-            <input
+            <PasswordInput
               className="input mono"
-              type="password"
+              showLabel={t("show_password")}
+              hideLabel={t("hide_password")}
               placeholder={existing ? t("leave_blank") : t("field_value")}
               value={fieldValue}
               onChange={(e) => setFieldValue(e.target.value)}
@@ -1619,10 +1853,11 @@ function RestoreModal(props: {
         </div>
         <div className="field">
           <label htmlFor="rs-pass">{props.t("restore_passphrase")}</label>
-          <input
+          <PasswordInput
             id="rs-pass"
             className="input"
-            type="password"
+            showLabel={props.t("show_password")}
+            hideLabel={props.t("hide_password")}
             value={passphrase}
             onChange={(e) => setPassphrase(e.target.value)}
             autoComplete="off"
@@ -1632,10 +1867,11 @@ function RestoreModal(props: {
         <div className="field-row">
           <div className="field">
             <label htmlFor="rs-new">{props.t("new_password")}</label>
-            <input
+            <PasswordInput
               id="rs-new"
               className="input"
-              type="password"
+              showLabel={props.t("show_password")}
+              hideLabel={props.t("hide_password")}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               autoComplete="new-password"
@@ -1644,10 +1880,11 @@ function RestoreModal(props: {
           </div>
           <div className="field">
             <label htmlFor="rs-confirm">{props.t("confirm_password")}</label>
-            <input
+            <PasswordInput
               id="rs-confirm"
               className="input"
-              type="password"
+              showLabel={props.t("show_password")}
+              hideLabel={props.t("hide_password")}
               value={confirm}
               onChange={(e) => setConfirm(e.target.value)}
               autoComplete="new-password"
@@ -1777,10 +2014,11 @@ function BackupModal(props: {
         </div>
         <div className="field">
           <label htmlFor="bm-pass">{props.t("backup_passphrase")}</label>
-          <input
+          <PasswordInput
             id="bm-pass"
             className="input"
-            type="password"
+            showLabel={props.t("show_password")}
+            hideLabel={props.t("hide_password")}
             value={passphrase}
             onChange={(e) => setPassphrase(e.target.value)}
             autoComplete="new-password"
@@ -2062,7 +2300,12 @@ function SettingsPanel(props: {
 
   return (
     <div className="list">
-      <h2 style={{ fontSize: 17, marginTop: 8 }}>{props.t("settings")}</h2>
+      <div className="settings-bar">
+        <h2 style={{ fontSize: 17, margin: 0 }}>{props.t("settings")}</h2>
+        <button className="btn btn-primary btn-sm" onClick={save} disabled={saving}>
+          {props.t("save")}
+        </button>
+      </div>
 
       <div className="field-row">
         <div className="field">
@@ -2193,9 +2436,6 @@ function SettingsPanel(props: {
       )}
 
       <div className="detail-actions">
-        <button className="btn btn-primary btn-sm" onClick={save} disabled={saving}>
-          {props.t("save")}
-        </button>
         <button className="btn btn-sm" onClick={props.onBackup}>
           {props.t("backup")}
         </button>

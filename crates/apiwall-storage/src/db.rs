@@ -288,9 +288,7 @@ impl FileLock {
         // SAFETY: a valid descriptor borrowed from `file`, which outlives the lock.
         let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         if rc != 0 {
-            return Err(ApiWallError::conflict(
-                "this vault is already open in another API Wall process",
-            ));
+            return Err(ApiWallError::VaultInUse);
         }
         Ok(FileLock { file, path })
     }
@@ -307,9 +305,7 @@ impl FileLock {
             .write(true)
             .share_mode(0)
             .open(&path)
-            .map_err(|_| {
-                ApiWallError::conflict("this vault is already open in another API Wall process")
-            })?;
+            .map_err(|_| ApiWallError::VaultInUse)?;
         Ok(FileLock { file, path })
     }
 }
@@ -402,7 +398,7 @@ mod tests {
         let path = dir.path().join("vault.db");
         let _first = Db::open(&path).unwrap();
         let err = Db::open(&path).err().unwrap();
-        assert!(matches!(err, ApiWallError::Conflict(_)));
+        assert!(matches!(err, ApiWallError::VaultInUse));
     }
 
     #[test]

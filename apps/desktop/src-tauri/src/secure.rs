@@ -4,14 +4,14 @@
 //! window's renderer never learns the master password and a revealed value is pushed to a
 //! different trust domain than the one that asked for it (ADR-0008).
 //!
-//! On mobile the platform supports exactly one webview, so the same events are delivered to the
-//! main window and the interface renders the secure surface as an overlay. That is a genuine
-//! weakening — the value reaches the main renderer — and it is documented rather than presented
-//! as equivalent. A mobile WebView has no process isolation to offer in the first place, so the
-//! alternative would be to remove reveal on Android entirely.
+//! On mobile the platform supports exactly one webview, so the secure surface is delivered to the
+//! main window and the interface renders it as an overlay for password entry and password
+//! changes only. Revealing a secret is disabled on mobile: there is no second trust domain to
+//! hold a revealed value, and keeping it in the main renderer would undo the isolation that is
+//! the point of reveal. The desktop window remains the only place a revealed value is shown.
 //!
-//! The reveal display itself is the same on both: drawn to a canvas rather than placed in a DOM
-//! text node, so it is not selectable, not findable, and not in the accessibility tree.
+//! The reveal display itself is drawn to a canvas rather than placed in a DOM text node, so it
+//! is not selectable, not findable, and not in the accessibility tree.
 
 use serde::Serialize;
 use std::sync::Mutex;
@@ -159,8 +159,16 @@ pub fn hide<R: Runtime>(app: &AppHandle<R>) {
     let _ = app.emit_to(SECURE_TARGET, "apiwall:secure-close", ());
 }
 
-/// Push a revealed value into the secure surface. This is the only path by which a credential
-/// leaves the Rust core for display, and the payload never reaches the invoking window.
+/// Whether this build has a second trust domain that can display a revealed value. Desktop
+/// opens a separate secure window; mobile has a single webview, so reveal is unavailable there.
+pub fn reveal_supported() -> bool {
+    cfg!(desktop)
+}
+
+/// Push a revealed value into the desktop secure window. This is the only path by which a
+/// credential leaves the Rust core for display, and the payload never reaches the invoking
+/// window. On mobile this is refused rather than delivered to the main renderer.
+#[cfg(desktop)]
 pub fn emit_reveal<R: Runtime>(
     app: &AppHandle<R>,
     value: &str,
@@ -175,4 +183,13 @@ pub fn emit_reveal<R: Runtime>(
         }),
     )
     .map_err(|e| e.to_string())
+}
+
+#[cfg(mobile)]
+pub fn emit_reveal<R: Runtime>(
+    _app: &AppHandle<R>,
+    _value: &str,
+    _expires_at: i64,
+) -> Result<(), String> {
+    Err("reveal is not available on this platform".to_string())
 }
